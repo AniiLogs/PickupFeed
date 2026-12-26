@@ -15,10 +15,11 @@
 //! None of these was seen in the game itself yet: all of it is measured on the game's own pictures of the plates and
 //! checked on drawings made from its files.
 
-use crate::canvas::{Bounds, Canvas, Goes, Leaving, Pixels, Sized, holds, roomed};
+use crate::canvas::{Bounds, Canvas, Goes, Leaving, Pixels, Sized, another, holds, roomed};
 use crate::cards::{self, outside_box, outside_head};
 use crate::hints::{self, Hints};
 use crate::rows::{self, Drawing, Mat, Place, Rect, byte, far, moved, rgb, spread};
+use crate::stage::{Face, Told};
 use std::array::from_fn;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -1745,6 +1746,8 @@ const FILLS: f64 = 0.30;
 
 struct Showing {
     notice: Rc<Notice>,
+    /// Its number, for stage.rs.
+    id: u32,
     /// How strongly it shows, how far from its place, how strongly its hints show of that, and how far their ring is.
     strong: f32,
     off: (f64, f64),
@@ -1788,7 +1791,7 @@ impl Shown {
             let place = |s: &Showing| s.gone && s.notice.kind == notice.kind && (s.notice.plate.1 - notice.plate.1).abs() < 8.0;
             let free = || (0..taken.len()).filter(|i| !taken[*i]);
             let Some(i) = free().find(|i| self.all[*i].notice.id == notice.id).or_else(|| free().find(|i| place(&self.all[*i]))) else {
-                self.all.push(Showing { notice: notice.clone(), strong: 0.0, off: (0.0, 0.0), hints: 1.0, ring, missed: None, gone: false, there: if first { 1.0 } else { 0.0 }, sized: Default::default() });
+                self.all.push(Showing { notice: notice.clone(), id: another(), strong: 0.0, off: (0.0, 0.0), hints: 1.0, ring, missed: None, gone: false, there: if first { 1.0 } else { 0.0 }, sized: Default::default() });
                 self.changed = true;
                 continue;
             };
@@ -1804,6 +1807,10 @@ impl Shown {
                 }
                 if ring == 0.0 || !(0.0..0.2).contains(&(s.ring - ring)) {
                     s.ring = ring;
+                }
+                // (the next of its kind, where that one was)
+                if s.notice.id != notice.id {
+                    s.id = another();
                 }
                 s.notice = notice.clone();
                 self.changed = true;
@@ -1874,6 +1881,38 @@ impl Shown {
             !out
         });
         changed | (self.all.len() != before)
+    }
+
+    /// Each of them as stage.rs shows it, from the first to the last.
+    pub fn tells(&self, p: &Place) -> Vec<Told> {
+        // (from one plate's foot to the next one's top)
+        const NEXT: f64 = 40.0;
+        let of = |s: &Showing| {
+            let (n, top) = (&s.notice, s.notice.plate.1);
+            let (left, right) = (f64::from(n.at.0) - p.left, f64::from(n.at.0) + n.size.0 as f64 - p.left);
+            let (over, foot) = (f64::from(n.at.1) - top, f64::from(n.at.1) + n.size.1 as f64 - top);
+            let (hint, ring) = (if n.hints.is_some() { s.hints } else { 0.0 }, s.ring);
+            Told {
+                id: s.id,
+                turn: 0,
+                live: !s.gone,
+                fades: false,
+                sure: true,
+                missed: false,
+                face: Face::Flat(n.rgba.clone()),
+                at: n.at,
+                size: n.size,
+                most: 1.0,
+                hints: n.hints.clone(),
+                hint,
+                ring,
+                from: (p.left, top),
+                seen: (left, over, right, foot.max(n.foot - top)),
+                wide: right - left,
+                next: foot.max(n.plate.3 - top) + NEXT * p.k,
+            }
+        };
+        self.all.iter().map(of).collect()
     }
 
     /// Where each message that is shown lies in the game's picture (left, top, right, foot), whatever covers it there: one

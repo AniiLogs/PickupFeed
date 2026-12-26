@@ -12,11 +12,12 @@
 //! A notice is told by what is always the same in it, whatever was caught: an Aniimo's picture is six-sided, with a dark
 //! line round it that lets a known part of the picture through; the Tumbler's ring is solid and violet.
 
-use crate::canvas::{Bounds, Canvas, Goes, Leaving, Pixels, Sized, holds, roomed};
+use crate::canvas::{Bounds, Canvas, Goes, Leaving, Pixels, Sized, another, holds, roomed};
 use crate::hints::{self, Hints};
 use crate::rows::{Drawing, Mat, Place, Rect, alike, byte, far, moved, rgb, spread};
 #[cfg(test)]
 use crate::rows::placed;
+use crate::stage::{Face, Told};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -1610,6 +1611,8 @@ const FILLS: f64 = 0.30;
 
 struct Showing {
     card: Rc<Card>,
+    /// Its number, for stage.rs.
+    id: u32,
     /// How strongly it shows, and how far from its place.
     strong: f32,
     off: (f64, f64),
@@ -1666,7 +1669,7 @@ impl Shown {
             };
             let Some(i) = pair else {
                 let ring = card.hints.as_ref().and_then(|h| h.ring).unwrap_or(0.0);
-                self.all.push(Showing { card: card.clone(), strong: 0.0, off: (0.0, 0.0), hints: 1.0, ring, missed: None, gone: false, there: if first { 1.0 } else { 0.0 }, sized: Default::default() });
+                self.all.push(Showing { card: card.clone(), id: another(), strong: 0.0, off: (0.0, 0.0), hints: 1.0, ring, missed: None, gone: false, there: if first { 1.0 } else { 0.0 }, sized: Default::default() });
                 self.changed = true;
                 continue;
             };
@@ -1685,6 +1688,10 @@ impl Shown {
                 let ring = card.hints.as_ref().and_then(|h| h.ring).unwrap_or(0.0);
                 if ring == 0.0 || !(0.0..0.2).contains(&(s.ring - ring)) {
                     s.ring = ring;
+                }
+                // (another one, where that one was)
+                if !(card.id > 0 && s.card.id == card.id || s.card.sign.same(&card.sign)) {
+                    s.id = another();
                 }
                 s.card = card.clone();
                 self.changed = true;
@@ -1792,6 +1799,36 @@ impl Shown {
         self.drawn(p, Goes::as_it_is(p)).zip(self.seen(p, 1.0)).map(|(d, seen)| placed(d, seen, (p.left, p.top)))
     }
 
+    /// Each of them as stage.rs shows it, from the first to the last.
+    pub fn tells(&self, p: &Place) -> Vec<Told> {
+        let of = |s: &Showing| {
+            let (c, b) = (&s.card, s.box_of(p, 1.0));
+            let (x, y) = (c.left - p.left, c.top + s.off.1 - p.top);
+            let seen = (b.0 - x, b.1 - y, b.2 - x, b.3 - y);
+            let (hint, ring) = (if c.hints.is_some() { s.hints } else { 0.0 }, s.ring);
+            Told {
+                id: s.id,
+                turn: 0,
+                live: !s.gone,
+                fades: false,
+                sure: c.settled,
+                missed: s.missed.is_some(),
+                face: Face::Flat(c.rgba.clone()),
+                at: c.at,
+                size: c.size,
+                most: 1.0,
+                hints: c.hints.clone(),
+                hint,
+                ring,
+                from: (c.left, c.top),
+                seen,
+                wide: seen.2 - seen.0,
+                next: if c.kind == Kind::Single { CARD_NEXT * p.k } else { f64::from(c.box_of(p.k).3) + PANEL_NEXT * p.k },
+            }
+        };
+        self.all.iter().map(of).collect()
+    }
+
     /// Where the card or the panel itself of each of them is on the game's own picture, without the border its picture has
     /// round it (`Read::of`): left, top, width, height.
     pub fn boxes(&self, p: &Place) -> Vec<(i32, i32, i32, i32)> {
@@ -1822,6 +1859,8 @@ impl Shown {
 /// marks beside it are further out still; a card's picture and its tag); and how far under either the keys of its hints reach.
 const BREAKS_OUT: ((f64, f64), (f64, f64)) = ((16.1, 17.7), (31.0, 41.5));
 const HINTS_FOOT: f64 = 74.0;
+/// From a panel's foot to what stands under it (the game has only one: stage.rs).
+const PANEL_NEXT: f64 = 64.0;
 
 /// How long a line of the sample's words may be (units).
 pub const SAMPLE_WORDS: f64 = PANEL_WORDS.2 - 208.0;

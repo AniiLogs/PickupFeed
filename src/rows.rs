@@ -33,7 +33,8 @@
 //! once; rows under a prompt for using a thing at once. The row for Research Points has another look, with no bar: it
 //! is not found.
 
-use crate::canvas::{Bounds, Canvas, Goes, Leaving, Pixels, Sized, holds, roomed};
+use crate::canvas::{Bounds, Canvas, Goes, Leaving, Pixels, Sized, another, holds, roomed};
+use crate::stage::{Face, Told};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -99,7 +100,7 @@ const NAME: (f64, f64) = (700.0, 32.0);
 /// After the last word the strip goes on this far (a row with a long name is that much longer than `ROW`).
 const AFTER_WORDS: f64 = 111.0;
 /// A row comes in from this far left of its place, and leaves that way.
-const COMES: f64 = 100.0;
+pub const COMES: f64 = 100.0;
 /// Pixels to a unit under which a letter's stroke (5 to 6 units) may be clear ink in none of them.
 const SMALL: f64 = 0.36;
 /// The words by where they stand (`Lifted::sign`): so many squares, 12 units across and 10 down. (On the recorded
@@ -702,12 +703,55 @@ pub struct Lifted {
     pub tint: Tint,
     /// Two looks agreed on it (`Rows`): its words and picture are what both found.
     pub settled: bool,
+    /// Which two looks: another number where two others have agreed on it since. What a later look has only taken away from
+    /// it is still the same.
+    pub agreed: u32,
 }
 
 impl Lifted {
     /// Where the longest of its words ends on the game's picture.
     fn words_end(&self) -> f64 {
         f64::from(self.at.0) + (self.words.x + self.words.w) as f64
+    }
+
+    /// Whether this row is where that one was, and that one stood there. One that comes in creeps the last pixels into its place
+    /// for a third of a second, and looks a little different at every look: that is nothing new.
+    fn stands_as(&self, was: &Lifted, k: f64) -> bool {
+        (self.mid - was.mid).abs().max((self.left - was.left).abs()) < (0.4 * k).max(0.12)
+    }
+
+    /// Whether this row, lifted where that one was, is the same thing with another count: two looks have agreed on each, and
+    /// as much ink as a digit has is there in one of them and not in the other, at the end of the words, and nowhere else.
+    fn counts_on(&self, was: &Lifted, k: f64) -> bool {
+        // (a count is never longer than that)
+        let count = (self.words_end().min(was.words_end()) - 100.0 * k) as i32;
+        let off = ((self.left - was.left).abs(), (self.mid - was.mid).abs());
+        if self.agreed == 0 || was.agreed == 0 || self.agreed == was.agreed || !self.stands_as(was, k) {
+            return false;
+        }
+        // (where one was agreed on as it still crept in, by a part of a pixel, the edges of all its words are others: they are
+        // taken a pixel wider)
+        let only = |a: &Lifted, b: &Lifted| {
+            let (pa, pb) = (&a.words, &b.words);
+            let (mut before, mut there, had) = (0, 0, widened(&b.ink, pb.w, (off.0 > 0.05, off.1 > 0.05)));
+            for (y, line) in a.ink.chunks_exact(pa.w.max(1)).enumerate() {
+                for (x, _) in line.iter().enumerate().filter(|(_, ink)| **ink > 128) {
+                    let (sx, sy) = (a.at.0 + (pa.x + x) as i32, a.at.1 + (pa.y + y) as i32);
+                    let (bx, by) = (sx - b.at.0 - pb.x as i32, sy - b.at.1 - pb.y as i32);
+                    // (its box ends with its ink: what is wider goes on past that)
+                    let (ex, ey) = (bx.clamp(0, pb.w.max(1) as i32 - 1), by.clamp(0, pb.h.max(1) as i32 - 1));
+                    let past = (bx - ex).abs() > i32::from(off.0 > 0.05) || (by - ey).abs() > i32::from(off.1 > 0.05);
+                    if past || had.get(ey as usize * pb.w + ex as usize).is_none_or(|a| *a < 48) {
+                        *(if sx < count { &mut before } else { &mut there }) += 1;
+                    }
+                }
+            }
+            (before, there)
+        };
+        let (more, less) = (only(self, was), only(was, self));
+        let digit = (was.ink.iter().filter(|a| **a > 128).count() / 48).max(3);
+       
+        more.1.max(less.1) > digit && more.0.max(less.0) <= digit
     }
 }
 
@@ -1482,7 +1526,7 @@ pub fn lift(m: &Mat, at: (i32, i32), p: &Place, b: &Bar, known: Option<Known>) -
     }
 
     let sign = sign_of(&ink, &words, (x0, y0), (left, mid), k);
-    Some(Lifted { left, mid, quality, bar, strong, wide, half, at: (x0, y0), size: (w, h), words, ink, ink_colour, pic, picture, sign, tint, settled: false })
+    Some(Lifted { left, mid, quality, bar, strong, wide, half, at: (x0, y0), size: (w, h), words, ink, ink_colour, pic, picture, sign, tint, settled: false, agreed: 0 })
 }
 
 /// A colour that makes up more than this share of the world around a row is the world's (`Common::share`); asked only
@@ -1887,7 +1931,7 @@ pub fn sample(p: &Place, slot: usize, quality: usize, (text, ww, wh): (&[u8], us
     }
     let wide = ROW.0.max(WORDS + ww as f64 / k + AFTER_WORDS).min(LIST_WIDE);
     let quality = quality.clamp(1, RAINBOW);
-    Lifted { left, mid, quality, bar: colour_of(quality), strong: 1.0, wide, half: ROW.1, at: (x0, y0), size: (w, h), words, ink, ink_colour: vec![[255; 3]; words.h], pic, picture, sign: vec![0; SIGN.0 * SIGN.1], tint: Tint::White, settled: true }
+    Lifted { left, mid, quality, bar: colour_of(quality), strong: 1.0, wide, half: ROW.1, at: (x0, y0), size: (w, h), words, ink, ink_colour: vec![[255; 3]; words.h], pic, picture, sign: vec![0; SIGN.0 * SIGN.1], tint: Tint::White, settled: true, agreed: 0 }
 }
 
 /// A row made again as a picture of its box's left part, at its full strength: red, green, blue (already times the cover) and
@@ -1897,6 +1941,43 @@ pub struct Made {
     rgba: Vec<u8>,
     w: usize,
     most: f32,
+}
+
+impl Made {
+    pub fn pixels(&self) -> &[u8] {
+        &self.rgba
+    }
+}
+
+/// One of the sample's rows (`sample`) for stage.rs, `n` its number.
+pub fn told(row: Lifted, n: u32, p: &Place) -> Told {
+    let made = Rc::new(make(&row, p.k));
+    let (row, high) = (Rc::new(row), 2.0 * ROW.1 * p.k);
+    let wide = row.words_end() - row.left;
+    Told {
+        id: n,
+        turn: 0,
+        live: true,
+        fades: false,
+        sure: true,
+        missed: false,
+        at: row.at,
+        size: (made.w, row.size.1),
+        most: 1.0,
+        hints: None,
+        hint: 0.0,
+        ring: 0.0,
+        from: (row.left, row.mid - ROW.1 * p.k),
+        seen: (0.0, 0.0, wide, high),
+        wide,
+        next: ROW.2 * p.k,
+        face: Face::Row(row, made),
+    }
+}
+
+/// Whether two rows say the same: the same words, of the same quality.
+pub fn same(a: &Lifted, b: &Lifted) -> bool {
+    a.quality == b.quality && alike(&a.sign, &b.sign) > SAME
 }
 
 /// A lifted row made again, as the game shows it: from the back the strip, the gold or rainbow quality's glow, the bar, the
@@ -2666,7 +2747,8 @@ impl Rows {
                     let other = gone * 4 > solid;
                     if crept {
                         let mut on = (*k.row).clone();
-                        (on.left, on.mid) = (row.left, row.mid);
+                        // (its ink is where it was, though: nothing is told by it, `counts_on`)
+                        (on.left, on.mid, on.agreed) = (row.left, row.mid, 0);
                         k.row = Rc::new(on);
                     }
                     if crept || more || other {
@@ -2724,6 +2806,7 @@ impl Rows {
                         row.half = ROW.1;
                     }
                     row.settle(p.k);
+                    row.agreed = another();
                     k.probe = Some(Probe::of(&row, p.k));
                     (k.row, k.agreed) = (Rc::new(row), true);
                     (k.ink, k.words) = (own_ink, own_words);
@@ -2771,8 +2854,11 @@ impl Rows {
 struct Showing {
     /// What is shown of it, made into a picture, and that at the size it is wanted at.
     row: Rc<Lifted>,
-    made: Made,
+    made: Rc<Made>,
     sized: Sized<Lifted>,
+    /// Its number, and how many times it has said something else since (another count): for stage.rs.
+    id: u32,
+    turn: u32,
     /// How strongly it shows now, and how strongly the game's row showed at the last look.
     strong: f32,
     aim: f32,
@@ -2789,8 +2875,9 @@ struct Showing {
     gone: bool,
     /// Since when it has not been found at its full strength.
     fades: Option<Instant>,
-    /// The last looks found it weaker than before: the game is taking it away.
+    /// The last looks found it weaker than before: the game is taking it away. And whether the last one alone did.
     going: bool,
+    leaves: bool,
     /// The place of the list it was last found at (0: the first; -1: it had just moved), and the fewest free places over it
     /// while it was there: a gold row that cannot be read yet, under its flash, may have one.
     place: f64,
@@ -2959,13 +3046,14 @@ impl Shown {
                 if row.strong < 1.0 || !row.settled && !within((row.mid - p.top) / k - ROW.1, list_at(push / k), k) {
                     continue;
                 }
-                self.rows.push(Showing { row: row.clone(), made: make(row, k), sized: Sized::default(), there: if first { 1.0 } else { 0.0 }, strong: row.strong * 0.35, aim: row.strong, off: belongs(row), to: belongs(row), last: row.mid - push, seen: now, missed: None, carried: false, gone: false, fades: None, going: false, place: -1.0, free: 0.0 });
+                self.rows.push(Showing { row: row.clone(), made: Rc::new(make(row, k)), sized: Sized::default(), id: another(), turn: 0, there: if first { 1.0 } else { 0.0 }, strong: row.strong * 0.35, aim: row.strong, off: belongs(row), to: belongs(row), last: row.mid - push, seen: now, missed: None, carried: false, gone: false, fades: None, going: false, leaves: false, place: -1.0, free: 0.0 });
                 self.changed = true;
                 continue;
             };
             let s = &mut self.rows[i];
             self.changed |= s.gone;
-            (s.missed, s.carried, s.gone, s.going) = (None, false, false, !in_place[j] && leaves(row, p) && (s.going || row.strong < s.aim - 0.05 && s.fades.is_some()));
+            s.leaves = !in_place[j] && leaves(row, p) && (s.going || row.strong < s.aim - 0.05);
+            (s.missed, s.carried, s.gone, s.going) = (None, false, false, s.leaves && (s.going || s.fades.is_some()));
             s.fades = if row.strong < 1.0 { s.fades.or(Some(now)) } else { None };
             if s.last + push - row.mid > 3.0 * k {
                 moved.push((i, s.last));
@@ -2980,7 +3068,10 @@ impl Shown {
             // (one that only shows weaker, and does not go to the left, has another lying on it: it is as strong as it was)
             let aim = if row.strong == 1.0 || in_place[j] || leaves(row, p) { row.strong } else { s.aim };
             if in_place[j] {
-                (s.made, s.row, s.off, s.to, s.aim) = (make(row, k), row.clone(), to, to, aim);
+                // (another count of the same thing; or another thing, where that one was)
+                let it = (row.quality == s.row.quality || row.quality == 0 || s.row.quality == 0) && alike(&row.sign, &s.row.sign) > 0.5;
+                (s.id, s.turn) = if it { (s.id, s.turn + u32::from(row.stands_as(&s.row, k))) } else { (another(), 0) };
+                (s.made, s.row, s.off, s.to, s.aim) = (Rc::new(make(row, k)), row.clone(), to, to, aim);
             } else if s.row.settled && !row.settled {
                 // What two looks agreed on is kept while the row fades or moves: one look alone has whatever passes
                 // behind the words in it, and a faint bar takes on the world's colour (a grey row became a rainbow one as
@@ -2990,7 +3081,8 @@ impl Shown {
                 // (it goes on from where it is drawn)
                 let at = s.drawn();
                 (s.off, s.to, s.aim) = ((at.0 - row.left, at.1 - row.mid), to, aim);
-                (s.made, s.row) = (make(row, k), row.clone());
+                s.turn += u32::from(row.counts_on(&s.row, k));
+                (s.made, s.row) = (Rc::new(make(row, k)), row.clone());
             }
         }
         // (how many places over each row are free; those over one that has just moved are what it is on its way into)
@@ -3205,6 +3297,35 @@ impl Shown {
         self.rows.iter().map(of).collect()
     }
 
+    /// Each of the game's rows as stage.rs shows it, from the first to the last.
+    pub fn tells(&self, p: &Place) -> Vec<Told> {
+        let of = |s: &Showing| {
+            let (r, high) = (&s.row, 2.0 * ROW.1 * p.k);
+            let wide = r.words_end() - r.left;
+            Told {
+                id: s.id,
+                turn: s.turn,
+                live: !s.gone && !s.going,
+                // (the last look that found it saw it go: it was not lost by chance)
+                fades: s.going || s.gone && s.leaves,
+                sure: r.settled,
+                missed: s.missed.is_some(),
+                face: Face::Row(r.clone(), s.made.clone()),
+                at: r.at,
+                size: (s.made.w, r.size.1),
+                most: s.made.most,
+                hints: None,
+                hint: 0.0,
+                ring: 0.0,
+                from: (r.left, r.mid - ROW.1 * p.k),
+                seen: (0.0, 0.0, wide, high),
+                wide,
+                next: ROW.2 * p.k,
+            }
+        };
+        self.rows.iter().map(of).collect()
+    }
+
     /// How many rows there are to draw.
     pub fn len(&self) -> usize {
         self.own.len() + self.rows.len()
@@ -3338,6 +3459,43 @@ pub mod tests {
             u += wide;
         }
         (lines, end)
+    }
+
+    /// A row that has crept into its place and stands says something new when its count goes up, and only then: not while it
+    /// creeps, not as the world behind it passes, and not when the words before the count are others.
+    #[test]
+    fn another_count_is_told_from_what_passes() {
+        for (cw, ch) in [(1280, 720), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)] {
+            let p = Place::of(cw, ch);
+            let (w, h) = (cw as usize * 2 / 5, ch as usize);
+            let mid = p.top + 56.0 * p.k;
+            let picture = |digits: &str, words: &[(f64, f64)], slid: f64, light: f32| {
+                let mut pic = world(w, h, light);
+                put(&mut pic, (w, h), &p, mid, QUALITY[3], words, 1.0, slid);
+                strokes(&mut pic, (w, h), &p, mid, &count_signs(516.0 - slid, digits).0);
+                mat(&pic, w, h)
+            };
+            let words = [(170.0, 400.0), (420.0, 490.0)];
+            for (from, to) in [("4", "3"), ("1", "3"), ("3", "4"), ("3", "0"), ("4", "0"), ("13", "14"), ("33", "34"), ("10", "11"), ("4", "13"), ("130", "131")] {
+                let (mut rows, mut shown, t0) = (Rows::default(), Shown::default(), Instant::now());
+                let mut turns = vec![];
+                for n in 0..60u64 {
+                    // (it creeps the last pixels in; the count goes up at the 30th look, another word from the 45th on)
+                    let slid = if n < 12 { 5.0 * (1.0 - n as f64 / 12.0) } else { 0.0 };
+                    let digits = if n < 30 { from } else { to };
+                    let other = [(170.0, 330.0), (350.0, 490.0)];
+                    let m = picture(digits, if n < 45 { &words } else { &other }, slid, 60.0 + 25.0 * (n as f32 * 0.7).sin());
+                    let now = t0 + Duration::from_millis(60 * n);
+                    let found = rows.look(&m, (0, 0), &p, &bars(&m, (0, 0), &p), now, true);
+                    shown.found(&found, &p, now);
+                    turns.push(shown.tells(&p).iter().map(|t| (t.id, t.turn)).collect::<Vec<_>>());
+                }
+                let of = |n: usize| (turns[n].len(), turns[n][0]);
+                let name = format!("{cw}: x{from} to x{to}");
+                assert_eq!((of(5), of(28)), ((1, (of(5).1.0, 0)), (1, (of(5).1.0, 0))), "{name}: it said something new as it stood");
+                assert_eq!(of(40), (1, (of(5).1.0, 1)), "{name}: its new count is none");
+            }
+        }
     }
 
     /// The light that lies over a gold or rainbow row while it comes in, `a` of it: the strip's shape, white.

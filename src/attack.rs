@@ -16,7 +16,7 @@ struct Hand {
 }
 
 fn plain() -> Wanted {
-    Wanted { rows: true, catch: true, others: true, always: true, rows_at: None, catch_at: None, others_at: None, sizes: [100; 3] }
+    Wanted { rows: true, catch: true, others: true, always: true, rows_at: None, catch_at: None, others_at: None, sizes: [100; 3], motion: Motion::UNSET }
 }
 
 fn put(wanted: &mut Wanted, what: What, at: Option<(f64, f64)>) {

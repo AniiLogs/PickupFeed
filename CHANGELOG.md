@@ -4,6 +4,19 @@ Each `## x.y.z` section is that version's patch notes: aLogs shows them (General
 the build puts them on the GitHub release. Write for players: what is different for them, not how it was done. Newest
 first; group under **New**, **Improved** and **Fixed**. The build fails when plugin.json's version has no section.
 
+## 0.2.0
+
+### New
+- **How it comes, stays and goes is up to you:** let what you pick up, what you catch and the game's other messages slide in
+  from the nearest edge, the left, the right, the top or the bottom, fade in, or pop up at once. How they go is a choice of
+  its own, in any combination: in from the left and out to the bottom, if you like.
+- **How long the animation takes:** a slider from 0.1 to 1.5 seconds.
+- **How long it stays:** as long as the game shows it, or from 1 to 15 seconds, shorter or longer than the game's own. When
+  newer ones need the room, the oldest makes way.
+- **Show me:** plays your choice over the game with samples, so you don't have to pick anything up to see it.
+
+You find all of it under "How it comes, stays and goes" on Pickup Feed's page. If you leave it alone, nothing changes.
+
 ## 0.1.0
 
 ### New

@@ -27,6 +27,7 @@ use crate::capture::{self, Game, Look, Reader, Rect};
 use crate::cards::{self, Card, Cards};
 use crate::notices::{self, Notice, Notices};
 use crate::rows::{self, Bar, Drawing, Lifted, Place, Rows, Shown};
+use crate::stage::{self, Motion, Stage, Told};
 use crate::window::{Mouse, Pointer, Window};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -104,6 +105,8 @@ pub enum State {
     Watching(usize),
     /// The player is moving it (`Feed::waiting`: the sample rows wait for the game to be on the screen).
     Moving,
+    /// It shows the player how things come, stay and go (`Feed::waiting` as above).
+    Trying,
     /// aLogs copies the screen to see the game, and Windows will not keep the feed's window out of that copy: shown,
     /// it would be read back as the game's own rows. So it is not shown.
     CantHide,
@@ -123,6 +126,7 @@ impl State {
             State::Off => "off",
             State::Watching(_) => "watching",
             State::Moving => "moving",
+            State::Trying => "trying",
             State::CantHide => "cant-hide",
             State::TooLarge => "too-large",
             State::NoWindow(_) => "no-window",
@@ -132,7 +136,7 @@ impl State {
     /// One of each, for checking the page against.
     #[cfg(test)]
     pub fn all() -> Vec<State> {
-        vec![State::NoPicture, State::NotInFront, State::Waiting, State::Off, State::Watching(0), State::Moving, State::CantHide, State::TooLarge, State::NoWindow(String::new())]
+        vec![State::NoPicture, State::NotInFront, State::Waiting, State::Off, State::Watching(0), State::Moving, State::Trying, State::CantHide, State::TooLarge, State::NoWindow(String::new())]
     }
 }
 
@@ -201,6 +205,8 @@ pub struct Wanted {
     pub others_at: Option<(f64, f64)>,
     /// How large each is shown, in percent of the game's own (rows, catches, the other messages).
     pub sizes: [u32; 3],
+    /// How they come, how long they stay and how they go (nothing set: as the game's own do).
+    pub motion: Motion,
 }
 
 impl Wanted {
@@ -220,6 +226,10 @@ impl Wanted {
     /// Whether any of them is wanted.
     fn any(&self) -> bool {
         self.rows || self.catch || self.others
+    }
+
+    fn has(&self, what: What) -> bool {
+        [self.rows, self.catch, self.others][what as usize]
     }
 }
 
@@ -471,6 +481,35 @@ fn room(p: &Place, of: &[What], sizes: [u32; 3]) -> (usize, usize) {
 /// something to use and both are there then. (What the player drags is on the first, whatever it is.)
 const ON: [&[What]; 2] = [&[What::Rows, What::Catch], &[What::Others]];
 
+/// Which window each kind has once the player has set how they come, stay and go: each its own, since what stays longer than
+/// the game's own may be there with any other.
+fn window_of(what: What) -> usize {
+    match what {
+        What::Rows => 0,
+        What::Others => 1,
+        What::Catch => 2,
+    }
+}
+
+/// Nothing has moved for this long: it rests (`sheet`).
+const RESTS: Duration = Duration::from_millis(300);
+
+/// From one kind's block to the next where they would lie on each other (units).
+const APART: f64 = 16.0;
+
+/// The player wants to see how things come, stay and go: samples of what they have ticked, each at its place, as if the game
+/// said it now.
+struct Trying {
+    /// When it was asked for; when it began (none: the game is not on the screen yet); for which size of the game's picture.
+    asked: Instant,
+    began: Option<Instant>,
+    made_for: (i32, i32),
+    /// When a map was last looked for that they stand beside.
+    looked: Option<Instant>,
+    /// The samples: of which kind, and from when to when the game would have it (seconds).
+    all: Vec<(What, Told, (f64, f64))>,
+}
+
 /// What one of the windows shows, and where.
 #[derive(Default)]
 struct Sheet {
@@ -478,6 +517,10 @@ struct Sheet {
     /// Where the window's corner is on the game's picture, while it shows; and where what is drawn there was to have its own.
     corner: Option<(i32, i32)>,
     at: (f64, f64),
+    /// Once the player has set how they come, stay and go: the part of the game's picture that is drawn on (`sheet`), the part
+    /// of that with something on it, and when something there last moved.
+    lies: Option<(Rect, Rect)>,
+    moved: Option<Instant>,
     /// How far right of its corner what is drawn there had to be seen, at most, since the window came up (pixels).
     widest: f64,
     /// Windows of aLogs and its plug-ins over the game (on the game's picture), as they were when this one last came up:
@@ -504,6 +547,26 @@ fn window_at((x, y): (i32, i32), room: (usize, usize), (cw, ch): (i32, i32)) -> 
     (x.min(cw - room.0 as i32).max(0), y.min(ch - room.1 as i32).max(0))
 }
 
+/// The part of the game's picture that copies are drawn on which come, stay and go as the player chose (`Window::lay`): Windows
+/// lays all of it over every frame of the game. `was`: the one so far; `needs`: where there is something to see now. While one
+/// of them is on its way (`moves`) it is large enough for all of their ways, made once. What stands has no more than it needs,
+/// once it `rests`.
+fn sheet(was: Option<Rect>, needs: Rect, ways: Rect, moves: bool, rests: bool) -> Rect {
+    match was.filter(|was| both(*was, needs) == needs) {
+        Some(was) if moves || !rests || !is_large(was, needs) => was,
+        None if moves => {
+            let (x, y) = (needs.0.min(ways.0), needs.1.min(ways.1));
+            (x, y, (needs.0 + needs.2).max(ways.0 + ways.2) - x, (needs.1 + needs.3).max(ways.1 + ways.3) - y)
+        }
+        _ => needs,
+    }
+}
+
+/// Whether a sheet is much larger than what is on it.
+fn is_large(sheet: Rect, needs: Rect) -> bool {
+    area(sheet) * 2 > area(needs) * 3
+}
+
 /// The part of the game's picture that is looked at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Part {
@@ -520,9 +583,15 @@ enum Part {
 pub struct Feed {
     reader: Reader,
     window: Window,
-    /// The second window, made when it is first needed; and what each of the two shows.
-    second: Option<Window>,
-    sheets: [Sheet; 2],
+    /// The second window and the third, each made when it is first needed; and what each of the three shows.
+    more: [Option<Window>; 2],
+    sheets: [Sheet; 3],
+    /// Once the player has set how they come, stay and go: what is shown of each kind, whether that is so now, when their last
+    /// step was and whether anything moved in it.
+    stages: [Stage; 3],
+    staged: bool,
+    stirred: (Instant, bool),
+    trying: Option<Trying>,
     rows: Rows,
     on_screen: Shown,
     cards: Cards,
@@ -627,6 +696,8 @@ pub struct Feed {
     /// What the game says now is shown again (or would be, once it is drawn): a window lies on it, or the player wants
     /// it always.
     pub repeats: bool,
+    /// It was, for as long as the player chose, and has gone before the game's own.
+    pub was_shown: bool,
     /// The sample rows wait for the game to be on the screen.
     pub waiting: bool,
     /// Windows would not keep the feed's window out of copies of the screen when that was last needed (it then does
@@ -646,6 +717,15 @@ pub struct Feed {
     /// game's picture with rows that have just come to stand is handed over with them.
     #[cfg(test)]
     unseen: bool,
+    /// For the made-up plays: whether a map lies on what the game says.
+    #[cfg(test)]
+    lies: Option<bool>,
+    /// Which windows of aLogs and its plug-ins lie over the game there.
+    #[cfg(test)]
+    maps: Vec<Rect>,
+    /// And when the next step is, in the play's own time.
+    #[cfg(test)]
+    steps_at: Option<Instant>,
     #[cfg(test)]
     stood: Option<(rows::Mat, Rect, Option<Drawing>, &'static str)>,
 }
@@ -965,6 +1045,9 @@ fn lies_in(o: Rect, other: Rect) -> bool {
     area(both(other, o)) * 10 >= area(o) * 9
 }
 
+/// The first two of the game's own rows, from the list's corner on (left, top, right, foot; units).
+const GAMES_OWN: (f64, f64, f64, f64) = (0.0, 0.0, 934.0, 248.0);
+
 /// Where the corner of the feed (the first row's left edge, the list's top) or of the notice of a catch is on a game
 /// picture `size`: where the player put it (`place`: shares of the picture across and down), else to the right of the map
 /// that lies over the game's own, along its top (`maps`: such windows on the game's picture), or, where none does, where
@@ -979,7 +1062,7 @@ pub fn corner(what: What, place: Option<(f64, f64)>, p: &Place, (cw, ch): (i32, 
             let of = |(x, y): (f64, f64)| (x + begins.0 * by * p.k, y + begins.1 * by * p.k);
             let first = (p.left + (MAP.0 + right) * p.k, p.top + (MAP.1 + down) * p.k);
             // (the largest of those that lie over the first two of the game's own rows)
-            let own = p.boxed((0.0, 0.0, 934.0, 248.0), 0);
+            let own = p.boxed(GAMES_OWN, 0);
             let map = maps.iter().filter(|m| area(both(**m, own)) * 5 >= area(own)).max_by_key(|m| area(**m));
             let (mut x, y) = map.map_or(first, |m| (f64::from(m.0 + m.2) + right * p.k, f64::from(m.1) + down * p.k));
             // (as large as three rows are, or a notice; right of whatever else is there, and of what is there then)
@@ -1032,6 +1115,72 @@ fn sample(what: What, p: &Place) -> Option<Drawing> {
     }
 }
 
+/// What shows the player how things come, stay and go: of each kind that is wanted something of our own, from when to when the
+/// game would have it (seconds): as long as its rows stand, and rows one after another.
+fn samples(wanted: &Wanted, p: &Place) -> Vec<(What, Told, (f64, f64))> {
+    const STANDS: f64 = 3.0;
+    let tall = 56.0 * p.k;
+    let mut out = vec![];
+    if wanted.rows {
+        for (i, say) in ["This is how they come", "how long they stay", "and how they go"].into_iter().enumerate() {
+            let w = crate::words::cover(say, tall);
+            let from = 0.7 * i as f64;
+            out.push((What::Rows, rows::told(rows::sample(p, i, [4, 3, 2][i], (&w.0, w.1, w.2)), crate::canvas::another(), p), (from, from + STANDS)));
+        }
+    }
+    if wanted.catch {
+        let [a, b] = ["What you catch", "comes, stays and goes like this"].map(|say| crate::words::cover_in(say, tall * 0.8, cards::SAMPLE_WORDS * p.k));
+        out.push((What::Catch, flat(cards::sample(p, [(&a.0, a.1, a.2), (&b.0, b.1, b.2)]), Some(p.top), p), (0.0, STANDS)));
+    }
+    if wanted.others {
+        let [a, b] = ["The game's messages", "come, stay and go like this"].map(|say| crate::words::cover_in(say, tall * 0.8, notices::SAMPLE_WORDS * p.k));
+        out.push((What::Others, flat(notices::sample(p, [(&a.0, a.1, a.2), (&b.0, b.1, b.2)]), None, p), (0.0, STANDS)));
+    }
+    out
+}
+
+/// A sample that is drawn in one, for its stage. `top`: where its own corner is, if something sticks out over that.
+fn flat(d: Drawing, top: Option<f64>, p: &Place) -> Told {
+    let from = (p.left, top.unwrap_or(d.seen.1));
+    let seen = (d.seen.0 - from.0, d.seen.1 - from.1, d.seen.2 - from.0, d.seen.3 - from.1);
+    Told {
+        id: crate::canvas::another(), turn: 0, live: true, fades: false, sure: true, missed: false, at: d.at, size: d.size, most: 1.0, hints: None, hint: 0.0, ring: 0.0,
+        from, seen, wide: seen.2 - seen.0, next: seen.3 + APART * p.k, face: stage::Face::Flat(Rc::new(d.rgba)),
+    }
+}
+
+/// Where on the game's picture what is on a stage may be as it comes, stands and goes with its corner there: no part of that is
+/// past the picture's edges.
+fn room_at(s: &Stage, m: &Motion, p: &Place, by: f64, at: (f64, f64), (cw, ch): (i32, i32)) -> Rect {
+    let ((right, down), (w, h)) = s.room(m, p, by);
+    both(((at.0 - right).floor() as i32, (at.1 - down).floor() as i32, w.ceil() as i32 + 1, h.ceil() as i32 + 1), (0, 0, cw, ch))
+}
+
+/// Blocks of several kinds, in the order they came up: each one's corner, and what is seen of it from there. Where each stands
+/// so that none lies on one that was there before it: right under that, or, where the picture has no room for it there, over
+/// it; and where it was to stand, if there is room neither way.
+fn clear_of(blocks: &[((f64, f64), Bounds)], (_, ch): (i32, i32), gap: f64) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = vec![];
+    for (at, seen) in blocks {
+        // (from where to where up and down those before it reach that it would lie on, standing so far down)
+        let on = |y: f64| {
+            let lies = out.iter().zip(blocks).filter(|((ox, oy), (_, s))| at.0 + seen.0 < ox + s.2 && ox + s.0 < at.0 + seen.2 && y + seen.1 < oy + s.3 && oy + s.1 < y + seen.3);
+            lies.map(|((_, oy), (_, s))| (oy + s.1, oy + s.3)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+        };
+        let clear = |down: bool| {
+            let mut y = at.1;
+            for _ in 0..blocks.len() {
+                let Some((top, foot)) = on(y) else { break };
+                y = if down { foot + gap - seen.1 } else { top - gap - seen.3 };
+            }
+            y
+        };
+        let (under, over) = (clear(true), clear(false));
+        out.push((at.0, if under + seen.3 <= f64::from(ch) { under } else if over + seen.1 >= 0.0 { over } else { at.1 }));
+    }
+    out
+}
+
 /// What of a drawing has to be on the screen, from the corner of the game's own on.
 fn seen_from(d: &Drawing, p: &Place) -> Bounds {
     (d.seen.0 - p.left, d.seen.1 - p.top, d.seen.2 - p.left, d.seen.3 - p.top)
@@ -1040,7 +1189,7 @@ fn seen_from(d: &Drawing, p: &Place) -> Bounds {
 /// A corner, anywhere on the picture: moved only as far as what has to be seen of the drawing (`seen`, from the corner:
 /// left, top, right, foot) would be past the picture's edge. (More than there is room for: its left and its top are seen.)
 /// So rows that come under the last one there is room for push those above them up, as the game's own do.
-fn held_on((x, y): (f64, f64), seen: Bounds, (cw, ch): (i32, i32)) -> (f64, f64) {
+pub fn held_on((x, y): (f64, f64), seen: Bounds, (cw, ch): (i32, i32)) -> (f64, f64) {
     (x.min(f64::from(cw) - seen.2).max(-seen.0), y.min(f64::from(ch) - seen.3).max(-seen.1))
 }
 
@@ -1112,13 +1261,19 @@ impl Feed {
         let now = Instant::now();
         let state = window.why_not().map_or(State::NoPicture, |why| State::NoWindow(why.to_string()));
         Feed {
-            reader: Reader::new(), window, second: None, sheets: Default::default(), rows: Rows::default(), on_screen: Shown::default(), cards: Cards::default(), on_card: cards::Shown::default(), notices: Notices::default(), on_notice: notices::Shown::default(), others: false, parent, part: Part::Narrow,
+            reader: Reader::new(), window, more: [None, None], sheets: Default::default(), stages: What::ALL.map(Stage::new), staged: false, stirred: (now, false), trying: None, rows: Rows::default(), on_screen: Shown::default(), cards: Cards::default(), on_card: cards::Shown::default(), notices: Notices::default(), on_notice: notices::Shown::default(), others: false, parent, part: Part::Narrow,
             asked: None, barred: now, comers: vec![], card_coming: None, card_dull: None, card_fails: 0, notice_coming: None, notice_dull: None, notice_fails: 0, lifted: false, last: vec![], last_cards: vec![], last_notices: vec![], standing: false, pictured: now, next_look: now, stepped: now, eased: false, drew: Duration::ZERO, size: (0, 0), places: vec![], at: 0, rounds: 0, late: 0, held: 0,
             sure: false, known: HashMap::new(), learned: false, checked: false, dull: vec![], large: Large::default(), looked_over: None, found_over: None, kept_out: vec![], kept_miss: None, scanned: None, bare: [None; 6], maps_at: None, sizes: [100; 3], changes: [false; 3], showing: What::Rows, moving: None,
-            copied: false, copies: false, screen: None, state, notes: vec![], keep_misses: false, miss: None, over_rows: false, repeats: false, waiting: false, cant_hide: false, looks: 0, pictures: 0, shown_rows: 0, shown_catches: 0, shown_others: 0,
+            copied: false, copies: false, screen: None, state, notes: vec![], keep_misses: false, miss: None, over_rows: false, repeats: false, was_shown: false, waiting: false, cant_hide: false, looks: 0, pictures: 0, shown_rows: 0, shown_catches: 0, shown_others: 0,
             drawings: 0, game: None, screen_copy: false,
             #[cfg(test)]
             unseen: false,
+            #[cfg(test)]
+            lies: None,
+            #[cfg(test)]
+            maps: vec![],
+            #[cfg(test)]
+            steps_at: None,
             #[cfg(test)]
             stood: None,
         }
@@ -1128,14 +1283,15 @@ impl Feed {
         self.moving.as_ref().map(|m| m.what)
     }
 
-    /// How many rows are on the screen, and how many notices of a catch.
+    /// How many rows are on the screen, and how many notices of a catch (or what the game has of them, if that is more: while
+    /// nothing covers those they are not shown again).
     pub fn on_screen(&self) -> (usize, usize) {
-        (self.on_screen.len(), self.on_card.len())
+        (self.on_screen.len().max(self.stages[0].len()), self.on_card.len().max(self.stages[1].len()))
     }
 
     /// How many of the game's other messages.
     pub fn others_on_screen(&self) -> usize {
-        self.on_notice.len()
+        self.on_notice.len().max(self.stages[2].len())
     }
 
     /// Whether there is anything of this kind to show.
@@ -1154,6 +1310,10 @@ impl Feed {
 
     /// What hides the game of the windows of aLogs and its plug-ins over it, on its picture (`k`: pixels to a unit there).
     fn maps_now(&mut self, game: usize, client: Rect, k: f64) -> Vec<Rect> {
+        #[cfg(test)]
+        if self.lies.is_some() {
+            return self.maps.clone();
+        }
         let owners = self.reader.owners();
         win::over(game, client).iter().map(|o| solid(o, owners, client, k)).filter(|m| area(*m) > 0).collect()
     }
@@ -1161,6 +1321,10 @@ impl Feed {
     /// Whether what the game says now, of what the so manieth window shows (its boxes on the game's picture), is to be shown
     /// again.
     fn again(&mut self, n: usize, said: &[Rect], always: bool, game: usize, client: Rect, now: Instant) -> bool {
+        #[cfg(test)]
+        if let Some(lies) = self.lies {
+            return lies && !said.is_empty();
+        }
         if said.is_empty() || always {
             self.sheets[n].cover.nothing();
             return always && !said.is_empty();
@@ -1176,12 +1340,17 @@ impl Feed {
         self.sheets[n].cover.is
     }
 
-    /// One of the two windows not seen any more; it comes up anew when there is something to show on it.
+    /// One of the windows, if it has been made.
+    fn window(&mut self, n: usize) -> Option<&mut Window> {
+        if n == 0 { Some(&mut self.window) } else { self.more[n - 1].as_mut() }
+    }
+
+    /// One of the windows not seen any more; it comes up anew when there is something to show on it.
     fn put_away(&mut self, n: usize) {
-        if let Some(window) = if n == 0 { Some(&mut self.window) } else { self.second.as_mut() } {
+        if let Some(window) = self.window(n) {
             window.hide();
         }
-        self.sheets[n].corner = None;
+        (self.sheets[n].corner, self.sheets[n].lies) = (None, None);
     }
 
     /// The boxes on the game's picture of what the game says of this kind now.
@@ -1240,6 +1409,7 @@ impl Feed {
     /// The player wants to move the feed, or the notice of a catch: one of our own comes up where it stands, to drag.
     pub fn begin_move(&mut self, what: What) {
         if self.moving.is_none() && self.window.why_not().is_none() {
+            self.trying = None;
             (self.moving, self.maps_at) = (Some(Moving::new(what)), None);
             self.large.again();
             self.forget();
@@ -1263,7 +1433,12 @@ impl Feed {
     /// or before aLogs had a picture of it): the sample waits, unseen, until the game is back or a minute has passed.
     fn wait_move(&mut self) -> Option<Moved> {
         let Some(m) = &mut self.moving else {
-            self.waiting = false;
+            // (and so do the samples that show how things come and go)
+            let late = |t: &Trying| t.began.is_some() || t.asked.elapsed() > MOVE_IDLE;
+            if self.trying.as_ref().is_some_and(late) {
+                self.trying = None;
+            }
+            self.waiting = self.trying.is_some();
             return None;
         };
         m.shown_at = None;
@@ -1285,6 +1460,8 @@ impl Feed {
             State::TooLarge
         } else if self.moving.is_some() {
             State::Moving
+        } else if self.trying.is_some() {
+            State::Trying
         } else if large && !some {
             // (nobody asks for a picture, so none is waited for)
             State::Off
@@ -1319,7 +1496,10 @@ impl Feed {
             self.put_away(n);
             self.sheets[n].cover.nothing();
         }
-        (self.eased, self.repeats) = (false, false);
+        self.stages.iter_mut().filter(|s| !s.is_empty()).for_each(Stage::clear);
+        // (what comes next sets out from the beginning of its way)
+        (self.eased, self.stirred.1) = (false, false);
+        (self.repeats, self.was_shown) = (false, false);
         self.anew();
     }
 
@@ -1382,7 +1562,7 @@ impl Feed {
         let game = self.game.filter(|g| g.window != 0 && g.size.0 > 200 && g.size.1 > 200 && win::is_window(g.window));
         self.copied |= game.is_some_and(|g| g.screen_copy);
         self.copies = game.map_or(self.copies, |g| copies_now(self.copies, &g));
-        let some = wanted.any() || self.moving.is_some();
+        let some = wanted.any() || self.moving.is_some() || self.trying.is_some();
         let Some(game) = game else {
             let front = win::front_game();
             let large = front.is_some_and(|(_, size)| self.large.is(size));
@@ -1409,6 +1589,9 @@ impl Feed {
         self.large.anew();
         if self.moving.is_some() {
             return self.move_turn(mouse, wanted, game, client, now);
+        }
+        if self.trying.is_some() {
+            return (self.try_turn(wanted, game, client, now), None);
         }
         if self.size != game.size {
             self.resized(game.size);
@@ -1473,9 +1656,20 @@ impl Feed {
             }
         }
 
+        (self.presents(wanted, game, client, now), None)
+    }
+
+    /// What the looks have found so far, a step on, on the screen; and how long until the next turn.
+    fn presents(&mut self, wanted: &Wanted, game: Game, client: Rect, now: Instant) -> Duration {
+        let p = self.places[self.at];
+        // (how they come and go was set, or is as it was again, while something stands there)
+        let staged = wanted.motion != Motion::UNSET;
+        if std::mem::replace(&mut self.staged, staged) != staged {
+            self.changes_over();
+        }
         // (another size asked for on the page while it stands there: drawn anew)
         let sized = std::mem::replace(&mut self.sizes, wanted.sizes) != wanted.sizes;
-        let changed = self.ease(Instant::now()) || sized;
+        let changed = self.ease(self.clock()) || sized;
         let shows = self.shows();
         // Where aLogs copies the screen, the feed is not in the copy, or it is not shown: in the copy it would be
         // read back as the game's own rows. (Seen to at every turn: the app may begin to copy the screen, or a proof
@@ -1487,7 +1681,14 @@ impl Feed {
             self.state = State::Watching(self.on_screen.len() + self.on_card.len() + self.on_notice.len());
             self.drawings += u64::from(changed && shows.into_iter().flatten().any(|w| self.drawn(w, &p, Goes::as_it_is(&p)).is_some()));
             let until = if changed { (now + Duration::from_millis(DRAW_MS)).min(self.next_look) } else { self.next_look };
-            return (until.saturating_duration_since(Instant::now()).max(Duration::from_millis(2)), None);
+            return until.saturating_duration_since(Instant::now()).max(Duration::from_millis(2));
+        }
+        if staged {
+            self.sees(wanted, game, client, now);
+            let (stirs, hidden) = self.plays(wanted, game, client, out, sized);
+            self.repeats = self.stages.iter().any(|s| !s.is_empty());
+            self.was_shown = !self.repeats && self.stages.iter().any(Stage::has_shown);
+            return self.rests(now, stirs, hidden, &wanted.motion);
         }
         // What is shown again, and where its corner is to be: its own place; rows under something to use, where one would lie on
         // the other.
@@ -1519,7 +1720,7 @@ impl Feed {
                 self.put_away(n);
                 continue;
             };
-            let window = if n == 0 { &mut self.window } else { self.second.get_or_insert_with(|| self.window.another()) };
+            let window = if n == 0 { &mut self.window } else { self.more[n - 1].get_or_insert_with(|| self.window.another()) };
             window.again();
             if window.why_not().is_some() {
                 // (no second window on this PC: tried again in a moment)
@@ -1534,7 +1735,7 @@ impl Feed {
                 let room = room(&p, ON[n], wanted.sizes);
                 let stands = window_at(at, room, game.size);
                 (self.sheets[n].corner, self.sheets[n].at) = (Some(stands), place);
-                if let Some(window) = if n == 0 { Some(&mut self.window) } else { self.second.as_mut() } {
+                if let Some(window) = self.window(n) {
                     if !out {
                         window.out_of_copies(false);
                     }
@@ -1550,6 +1751,31 @@ impl Feed {
         if drew {
             self.drew = began.elapsed();
         }
+        self.rests(now, changed && self.repeats, hidden, &wanted.motion)
+    }
+
+    /// What time it is (in a made-up play: that play's).
+    fn clock(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(at) = self.steps_at {
+            return at;
+        }
+        Instant::now()
+    }
+
+    /// From one of the two ways to show things to the other: nothing of the one before is left.
+    fn changes_over(&mut self) {
+        for n in 0..self.sheets.len() {
+            self.put_away(n);
+            self.sheets[n].cover.nothing();
+        }
+        self.stages.iter_mut().for_each(Stage::clear);
+        (self.stirred.1, self.was_shown) = (false, false);
+    }
+
+    /// What the feed is doing, and how long until its next turn: soon while something on the screen moves, else when the next
+    /// look is due, a map may have come or gone, or something has stood its time.
+    fn rests(&mut self, now: Instant, stirs: bool, hidden: bool, motion: &Motion) -> Duration {
         // (no picture from the app for seconds, though the game is in front: it is not watching anything)
         self.state = if hidden {
             State::CantHide
@@ -1558,13 +1784,227 @@ impl Feed {
         } else {
             State::Watching(self.on_screen.len() + self.on_card.len() + self.on_notice.len())
         };
+        self.until(now, stirs, motion).saturating_duration_since(self.clock()).max(Duration::from_millis(2))
+    }
+
+    /// When the next turn is wanted.
+    fn until(&self, now: Instant, stirs: bool, motion: &Motion) -> Instant {
         let step = Duration::from_millis(if self.drew > LONG_DRAW { SLOW_DRAW_MS } else { DRAW_MS });
-        let mut until = if changed && self.repeats { (now + step).min(self.next_look) } else { self.next_look };
+        let mut until = if stirs { (now + step).min(self.next_look) } else { self.next_look };
         // (a map may come over what the game says, or go, at any moment)
         for looked in self.sheets.iter().filter_map(|s| s.cover.looked) {
             until = until.min(looked + COVER);
         }
-        (until.saturating_duration_since(Instant::now()).max(Duration::from_millis(2)), None)
+        for due in self.stages.iter().filter_map(|s| s.due(motion)) {
+            until = until.min(due);
+        }
+        until
+    }
+
+    /// What the game says of each kind now goes to its stage, and whether something lies on that.
+    fn sees(&mut self, wanted: &Wanted, game: Game, client: Rect, now: Instant) {
+        let p = self.places[self.at];
+        for what in What::ALL {
+            let (i, n) = (what as usize, window_of(what));
+            if !wanted.has(what) {
+                if !self.stages[i].is_empty() {
+                    self.stages[i].clear();
+                }
+                self.sheets[n].cover.nothing();
+                continue;
+            }
+            let said = self.said(what, &p);
+            let shown = self.again(n, &said, wanted.always, game.window, client, now);
+            let there = match what {
+                What::Rows => self.on_screen.tells(&p),
+                What::Catch => self.on_card.tells(&p),
+                What::Others => self.on_notice.tells(&p),
+            };
+            // (one of them is about to come up: beside the map that is there now. Where that is another place than before, those
+            // that stand there go along)
+            if shown && wanted.at(what).is_none() && self.stages[i].takes(&there) {
+                let maps = self.maps_now(game.window, client, p.k);
+                if self.stages[i].is_empty() || wanted.always || covers(&maps, &said) {
+                    self.goes_beside(what, maps, wanted, &p, game.size);
+                }
+            }
+            self.puts(what, &there, shown, wanted, &p, game.size, now);
+        }
+    }
+
+    /// This kind is to stand beside these maps now: what is there already goes over to that, evenly.
+    fn goes_beside(&mut self, what: What, maps: Vec<Rect>, wanted: &Wanted, p: &Place, size: (i32, i32)) {
+        let (s, there) = (&mut self.stages[what as usize], &mut self.sheets[window_of(what)].maps);
+        if !s.is_empty() {
+            let [was, is] = [&*there, &maps].map(|maps| corner(what, None, p, size, maps, wanted.size(what)));
+            s.drifts = (s.drifts.0 + was.0 - is.0, s.drifts.1 + was.1 - is.1);
+        }
+        *there = maps;
+    }
+
+    /// The same for one kind: `there` is what the game says of it.
+    #[allow(clippy::too_many_arguments)]
+    fn puts(&mut self, what: What, there: &[Told], shown: bool, wanted: &Wanted, p: &Place, size: (i32, i32), now: Instant) {
+        let (by, p) = (wanted.size(what), self.stages[what as usize].place(there, p));
+        let at = corner(what, wanted.at(what), &p, size, &self.sheets[window_of(what)].maps, by);
+        self.stages[what as usize].sees(there, shown, &wanted.motion, now, &p, (at, by, size));
+    }
+
+    /// A step on for what is on the stages: which of them changed, and where each one's corner is now on the game's picture
+    /// (none: nothing is on it). Those that came first stay where they are, and none lies on another.
+    fn steps(&mut self, wanted: &Wanted, p: &Place, size: (i32, i32), now: Instant) -> [(bool, Option<(f64, f64)>); 3] {
+        let since = now.duration_since(self.stirred.0).as_secs_f64().min(0.25);
+        let dt = if self.stirred.1 { since } else { since.min(DRAW_MS as f64 / 1000.0) };
+        let mut out = [(false, None); 3];
+        for (s, out) in self.stages.iter_mut().zip(&mut out) {
+            out.0 = s.step(dt, now, &wanted.motion);
+        }
+        let mut order: Vec<What> = What::ALL.into_iter().filter(|w| !self.stages[*w as usize].is_empty()).collect();
+        order.sort_by_key(|w| self.stages[*w as usize].came);
+        let mut blocks: Vec<((f64, f64), Bounds)> = vec![];
+        for what in &order {
+            let (by, s) = (wanted.size(*what), &mut self.stages[*what as usize]);
+            let at = corner(*what, wanted.at(*what), &s.last, size, &self.sheets[window_of(*what)].maps, by);
+            let Some(seen) = s.seen(by) else { continue };
+            let drifts = s.drifts;
+            s.drifts = (stage::aside(Some(drifts.0), 0.0, dt), stage::aside(Some(drifts.1), 0.0, dt));
+            out[*what as usize].0 |= s.drifts != drifts;
+            blocks.push((held_on((at.0 + s.drifts.0, at.1 + s.drifts.1), seen, size), seen));
+        }
+        for ((what, own), to) in order.iter().zip(&blocks).zip(clear_of(&blocks, size, APART * p.k)) {
+            let s = &mut self.stages[*what as usize];
+            let was = s.aside;
+            s.aside = Some(stage::aside(was, to.1 - own.0.1, dt));
+            let out = &mut out[*what as usize];
+            let at = (own.0.0, own.0.1 + s.aside.unwrap_or(0.0));
+            s.stands_at(at, &wanted.motion);
+            (out.0, out.1) = (out.0 || s.aside != was, Some(at));
+        }
+        self.stirred = (now, out.iter().any(|o| o.0));
+        out
+    }
+
+    /// What is on the stages, a step on, on the screen, each kind on its own window. Whether anything moves; and whether it can't
+    /// be shown because Windows won't keep it out of copies of the screen.
+    fn plays(&mut self, wanted: &Wanted, game: Game, client: Rect, out: bool, sized: bool) -> (bool, bool) {
+        let p = if game.size == self.size { self.places[self.at] } else { Place::of(game.size.0, game.size.1) };
+        let (began, now) = (Instant::now(), self.clock());
+        let steps = self.steps(wanted, &p, game.size, now);
+        let (mut drew, mut hidden) = (false, false);
+        for what in What::ALL {
+            let (n, by, (changed, at)) = (window_of(what), wanted.size(what), steps[what as usize]);
+            self.sheets[n].what = Some(what);
+            let Some(at) = at else {
+                self.put_away(n);
+                continue;
+            };
+            let window = if n == 0 { &mut self.window } else { self.more[n - 1].get_or_insert_with(|| self.window.another()) };
+            window.again();
+            if window.why_not().is_some() {
+                self.put_away(n);
+                continue;
+            }
+            if out && !window.out_of_copies(true) && (self.copies || game.clean) {
+                self.put_away(n);
+                (hidden, self.cant_hide) = (true, true);
+                continue;
+            }
+            self.cant_hide &= !out;
+            let s = &mut self.sheets[n];
+            if changed || s.at != at {
+                s.moved = Some(now);
+            }
+            let rests = s.moved.is_none_or(|t| now.duration_since(t) >= RESTS);
+            if !changed && !sized && s.at == at && window.shown() && !(rests && s.lies.is_some_and(|(sheet, needs)| is_large(sheet, needs))) {
+                window.move_to((client.0, client.1));
+                continue;
+            }
+            let stage = &self.stages[what as usize];
+            let drawing = stage.drawn(by, at, (0, 0, game.size.0, game.size.1));
+            (s.corner, s.at) = (Some((0, 0)), at);
+            if !out {
+                window.out_of_copies(false);
+            }
+            // (nothing of any of them can be seen just now: the first or the last moment of one that fades)
+            let Some(d) = drawing else {
+                window.hide();
+                s.lies = None;
+                continue;
+            };
+            let (needs, ways) = ((d.at.0, d.at.1, d.size.0 as i32, d.size.1 as i32), room_at(stage, &wanted.motion, &stage.last, by, at, game.size));
+            // (the game's picture may have another size than when that was made)
+            let was = s.lies.map(|l| l.0).filter(|l| both(*l, (0, 0, game.size.0, game.size.1)) == *l);
+            let lies = sheet(was, needs, ways, stage.moves(), rests);
+            s.lies = Some((lies, needs));
+            window.lay(&d.rgba, d.size, ((d.at.0 - lies.0) as usize, (d.at.1 - lies.1) as usize), lies, (client.0, client.1, game.size.0, game.size.1));
+            self.drawings += 1;
+            drew = true;
+        }
+        if drew {
+            self.drew = began.elapsed();
+        }
+        (self.stirred.1, hidden)
+    }
+
+    /// The player wants to see how things come, stay and go.
+    pub fn begin_try(&mut self) {
+        if self.moving.is_none() && self.window.why_not().is_none() {
+            self.trying = Some(Trying { asked: Instant::now(), began: None, made_for: (0, 0), looked: None, all: vec![] });
+            self.large.again();
+            self.forget();
+        }
+    }
+
+    /// A turn while samples show how things come, stay and go.
+    fn try_turn(&mut self, wanted: &Wanted, game: Game, client: Rect, now: Instant) -> Duration {
+        self.state = State::Trying;
+        // (as with Move it: over the game, or over aLogs' own window, where the button is)
+        if !(win::in_front(game.window) || self.parent.is_some_and(win::front_is)) {
+            self.forget();
+            self.wait_move();
+            return Duration::from_millis(100);
+        }
+        self.waiting = false;
+        self.tries(wanted, game, client, now)
+    }
+
+    /// The samples, a step on.
+    fn tries(&mut self, wanted: &Wanted, game: Game, client: Rect, now: Instant) -> Duration {
+        let size = (client.2, client.3);
+        let p = if size == self.size { self.places[self.at] } else { Place::of(size.0, size.1) };
+        // (what has no place of its own stands beside the map. With aLogs' page in front, where Show me is, Idyll Helper has its
+        // map off: it is looked for again while they play, and once it was there they stay beside it)
+        let (begins, looks) = self.trying.as_ref().map_or((false, false), |t| (t.began.is_none(), t.looked.is_none_or(|t| now.duration_since(t) >= COVER)));
+        if begins || looks {
+            let maps = self.maps_now(game.window, client, p.k);
+            let there = covers(&maps, &[p.boxed(GAMES_OWN, 0)]);
+            for what in What::ALL.into_iter().filter(|w| begins || there && wanted.at(*w).is_none()) {
+                self.goes_beside(what, maps.clone(), wanted, &p, size);
+            }
+        }
+        let sized = std::mem::replace(&mut self.sizes, wanted.sizes) != wanted.sizes;
+        let Some(t) = &mut self.trying else { return Duration::from_millis(DRAW_MS) };
+        t.looked = if begins || looks { Some(now) } else { t.looked };
+        t.began.get_or_insert(now);
+        if t.made_for != size {
+            (t.made_for, t.all) = (size, samples(wanted, &p));
+            self.stages.iter_mut().for_each(Stage::clear);
+        }
+        let on = t.began.map_or(0.0, |b| now.duration_since(b).as_secs_f64());
+        let over = t.all.iter().all(|(_, _, (_, until))| on > *until);
+        let there = What::ALL.map(|what| t.all.iter().filter(|(w, _, (from, until))| *w == what && on >= *from && on <= *until).map(|(_, told, _)| told.clone()).collect::<Vec<Told>>());
+        for what in What::ALL {
+            self.puts(what, &there[what as usize], true, wanted, &p, size, now);
+        }
+        let game = Game { size, ..game };
+        let (stirs, _) = self.plays(wanted, game, client, true, sized);
+        if over && self.stages.iter().all(Stage::is_empty) {
+            self.trying = None;
+            self.forget();
+            return Duration::from_millis(DRAW_MS);
+        }
+        // (samples that stand still: a step of their game's now and then)
+        Duration::from_millis(if stirs { DRAW_MS } else { 50 }).saturating_sub(self.clock().saturating_duration_since(now)).max(Duration::from_millis(2))
     }
 
     /// What is on the screen, a step on: true where what is to be drawn has changed. (The first step after a while in
@@ -2503,7 +2943,7 @@ mod tests {
         while began.elapsed() < Duration::from_secs(60 * minutes) {
             let t = Instant::now();
             let state = feed.state.name();
-            let (wait, _) = feed.turn(&Wanted { rows: true, catch: true, others: true, always: true, rows_at: None, catch_at: None, others_at: None, sizes: [100; 3] });
+            let (wait, _) = feed.turn(&Wanted { rows: true, catch: true, others: true, always: true, rows_at: None, catch_at: None, others_at: None, sizes: [100; 3], motion: Motion::UNSET });
             busy += t.elapsed();
             if feed.state.name() != state {
                 feed.notes.push(format!("now: {}", feed.state.name()));

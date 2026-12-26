@@ -15,7 +15,7 @@ use crate::rows::tests::{mat, meadow, put_with, world};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-const BOTH: Wanted = Wanted { rows: true, catch: true, others: true, always: true, rows_at: None, catch_at: None, others_at: None, sizes: [100; 3] };
+const BOTH: Wanted = Wanted { rows: true, catch: true, others: true, always: true, rows_at: None, catch_at: None, others_at: None, sizes: [100; 3], motion: Motion::UNSET };
 /// The game's steps are worked out this often (ms); what is on the screen is looked at this often.
 const STEP: u64 = 4;
 const CHECK: u64 = 16;
@@ -1487,6 +1487,27 @@ fn cards_that_move_up_are_followed() {
         let (scene, told) = at_random(seed);
         let g = play(&scene, None);
         assert!(g.wrong.is_empty(), "seed {seed} ({told}): {:?}", g.wrong.iter().map(|w| (w.at, &w.what, &w.more)).next());
+    }
+}
+
+/// Catches, one of them with a Tumbler, with every way to come and to go (motion.rs): what the game has at every step.
+#[test]
+fn catches_come_stay_and_go() {
+    use super::play::motion;
+    for (n, events) in [
+        vec![Event { sort: Sort::Panel(6, 2), comes: 400, stays: 2400 }, Event { sort: Sort::Card(1, 7), comes: 4400, stays: 1500 }],
+        (0..4).map(|n| Event { sort: Sort::Card(n as usize % 2, n), comes: 400 + 700 * u64::from(n), stays: 1800 }).collect(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut scene = Scene { with: vec![(0, With::Keys("N", "P"))], ..Scene::of((1920, 1080), events) };
+        let (w, h) = scene.world();
+        scene.worlds = vec![(0, Rc::new(world(w, h, 80.0)))];
+        let app = Rc::new(RefCell::new(App::new(&scene)));
+        let until = app.borrow().game.len() as u64 * STEP + 600;
+        let film = motion::film(scene.size, app.clone(), |t| app.borrow_mut().t = t, until);
+        motion::every_way(&film, What::Catch, scene.events.len(), &format!("catches, {n}"));
     }
 }
 

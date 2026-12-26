@@ -12,7 +12,10 @@
 //! The picture is one piece as large as the feed can get (five rows at the list's width), made once for a size of the
 //! game's picture; a drawing fills its top left corner, so no picture is made anew when rows come and go. While no
 //! row shows the window is hidden: a see-through window left over the game would still be put together with it at
-//! every frame.
+//! every frame. Where the player has chosen how things come and go, what slides needs far more room than what stands
+//! (`Window::lay`): there the window is as large as the game's picture and has nothing on it but a sheet, large while
+//! something slides and only as large as what is there once it stands. Windows puts the sheet over the game, not the empty
+//! window round it.
 
 /// What the player did with the mouse on the window (screen pixels), while it takes the mouse (`takes_mouse`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,6 +45,20 @@ pub struct Window {
     /// When making it last failed: tried again every few seconds (a graphics driver that is being replaced is back
     /// a moment later).
     failed: Option<std::time::Instant>,
+    /// For the tests that need no screen: what is shown is put on here.
+    #[cfg(test)]
+    pub paper: Option<Paper>,
+}
+
+/// What a window shows, for the tests.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub struct Paper {
+    /// The drawing as it is on the screen: its pixels, its size, its corner there; and the sheet it is on, there.
+    pub on: Option<(Vec<u8>, (usize, usize), (i32, i32), (i32, i32, i32, i32))>,
+    /// How many times something was drawn, and how many sheets that took.
+    pub drawn: u32,
+    pub sheets: u32,
 }
 
 impl Window {
@@ -50,6 +67,8 @@ impl Window {
             #[cfg(windows)]
             card: imp::Card::new().map_err(|e| e.message()),
             failed: None,
+            #[cfg(test)]
+            paper: None,
         };
         w.failed = w.why_not().map(|_| std::time::Instant::now());
         w
@@ -61,6 +80,8 @@ impl Window {
             #[cfg(windows)]
             card: self.card.as_ref().map_err(String::clone).and_then(|c| c.another().map_err(|e| e.message())),
             failed: None,
+            #[cfg(test)]
+            paper: self.paper.as_ref().map(|_| Paper::default()),
         };
         w.failed = w.why_not().map(|_| std::time::Instant::now());
         w
@@ -73,7 +94,14 @@ impl Window {
             #[cfg(windows)]
             card: Err("a test".into()),
             failed: None,
+            paper: None,
         }
+    }
+
+    /// One that shows on paper.
+    #[cfg(test)]
+    pub fn on_paper() -> Window {
+        Window { paper: Some(Paper::default()), ..Window::none() }
     }
 
     /// Where there is no window: tried again, five seconds after the last try.
@@ -87,6 +115,10 @@ impl Window {
 
     /// Why nothing can be shown here (no graphics card that can, a remote desktop), or None.
     pub fn why_not(&self) -> Option<&str> {
+        #[cfg(test)]
+        if self.paper.is_some() {
+            return None;
+        }
         #[cfg(windows)]
         return self.card.as_ref().err().map(String::as_str);
         #[cfg(not(windows))]
@@ -98,20 +130,45 @@ impl Window {
     /// long as there is room on it: Windows shows a new picture and moves a window at two moments.) `room`: how large the
     /// window is. False where it could not be shown.
     pub fn show(&mut self, rgba: &[u8], (w, h): (usize, usize), inside: (usize, usize), (x, y): (i32, i32), room: (usize, usize)) -> bool {
+        #[cfg(test)]
+        if let Some(paper) = &mut self.paper {
+            return paper.put(rgba, (w, h), inside, (x, y, room.0 as i32, room.1 as i32));
+        }
         #[cfg(windows)]
         if let Ok(card) = &mut self.card {
-            return match card.show(rgba, (w, h), inside, (x, y), room) {
-                Ok(()) => true,
-                Err(e) => {
-                    // (the graphics card let go of it: its driver was replaced, the card reset. A new window)
-                    self.card = imp::Card::new().map_err(|again| format!("{} ({})", again.message(), e.message()));
-                    self.failed = self.card.is_err().then(std::time::Instant::now);
-                    false
-                }
-            };
+            let shown = card.show(rgba, (w, h), inside, (x, y), room);
+            return self.went(shown);
         }
         let _ = (rgba, w, h, inside, x, y, room);
         false
+    }
+
+    /// A drawing shown so far right of and under the corner of a sheet, which lies there in a window that has nothing else on it
+    /// (`sheet`: left and top from the window's corner, how wide and high; `window`: where that is on the screen, and how large).
+    /// Another sheet, at another place or as large as something else, comes up with the drawing on it, in the same frame.
+    pub fn lay(&mut self, rgba: &[u8], size: (usize, usize), inside: (usize, usize), sheet: (i32, i32, i32, i32), window: (i32, i32, i32, i32)) -> bool {
+        #[cfg(test)]
+        if let Some(paper) = &mut self.paper {
+            assert!(sheet.0 >= 0 && sheet.1 >= 0 && sheet.0 + sheet.2 <= window.2 && sheet.1 + sheet.3 <= window.3, "a sheet {sheet:?} past its window {window:?}");
+            return paper.put(rgba, size, inside, (window.0 + sheet.0, window.1 + sheet.1, sheet.2, sheet.3));
+        }
+        #[cfg(windows)]
+        if let Ok(card) = &mut self.card {
+            let laid = card.put(rgba, size, inside, (sheet.2 as usize, sheet.3 as usize), (sheet.0, sheet.1), window);
+            return self.went(laid);
+        }
+        let _ = (rgba, size, inside, sheet, window);
+        false
+    }
+
+    /// Whether it could be shown. Where not, the graphics card let go of it (its driver was replaced, the card reset): a new window.
+    #[cfg(windows)]
+    fn went(&mut self, it: windows::core::Result<()>) -> bool {
+        if let Err(e) = &it {
+            self.card = imp::Card::new().map_err(|again| format!("{} ({})", again.message(), e.message()));
+            self.failed = self.card.is_err().then(std::time::Instant::now);
+        }
+        it.is_ok()
     }
 
     /// The window as it is shown, with its corner at another place of the screen (the game's window was moved, or
@@ -126,6 +183,10 @@ impl Window {
 
     /// Not seen, kept for the next drawing.
     pub fn hide(&mut self) {
+        #[cfg(test)]
+        if let Some(paper) = &mut self.paper {
+            paper.on = None;
+        }
         #[cfg(windows)]
         if let Ok(card) = &mut self.card {
             card.hide();
@@ -133,14 +194,28 @@ impl Window {
     }
 
     pub fn shown(&self) -> bool {
+        #[cfg(test)]
+        if let Some(paper) = &self.paper {
+            return paper.on.is_some();
+        }
         #[cfg(windows)]
         return self.card.as_ref().is_ok_and(|c| c.shown);
         #[cfg(not(windows))]
         false
     }
 
+    /// How much of the graphics card's memory this program has.
+    #[cfg(all(test, windows))]
+    fn memory(&self) -> u64 {
+        self.card.as_ref().map_or(0, imp::Card::memory)
+    }
+
     /// Out of copies of the screen (or back in them). Whether it is out now.
     pub fn out_of_copies(&mut self, on: bool) -> bool {
+        #[cfg(test)]
+        if self.paper.is_some() {
+            return on;
+        }
         #[cfg(windows)]
         if let Ok(card) = &mut self.card {
             return card.out_of_copies(on);
@@ -172,6 +247,17 @@ impl Window {
         return imp::pump();
         #[cfg(not(windows))]
         vec![]
+    }
+}
+
+#[cfg(test)]
+impl Paper {
+    fn put(&mut self, rgba: &[u8], (w, h): (usize, usize), inside: (usize, usize), sheet: (i32, i32, i32, i32)) -> bool {
+        assert!(w > 0 && h > 0 && rgba.len() == w * h * 4 && inside.0 + w <= sheet.2 as usize && inside.1 + h <= sheet.3 as usize, "{w} x {h} at {inside:?} of {sheet:?}");
+        self.drawn += 1;
+        self.sheets += u32::from(self.on.as_ref().is_none_or(|on| on.3 != sheet));
+        self.on = Some((rgba.to_vec(), (w, h), (sheet.0 + inside.0 as i32, sheet.1 + inside.1 as i32), sheet));
+        true
     }
 }
 
@@ -232,8 +318,10 @@ mod imp {
         by: Drawer,
         _target: IDCompositionTarget,
         root: IDCompositionVisual,
-        /// The picture on the card and its size.
-        chain: Option<(IDXGISwapChain1, (usize, usize))>,
+        /// The picture on the card, its size, and how far right of and under the window's corner it lies.
+        chain: Option<(IDXGISwapChain1, (usize, usize), (i32, i32))>,
+        /// It is a sheet on a larger window (`Window::lay`), not kept while the window is hidden.
+        sheet: bool,
         /// Where the window is and how large; whether it is seen; out of copies of the screen; taking the mouse.
         place: (i32, i32, i32, i32),
         pub shown: bool,
@@ -345,6 +433,15 @@ mod imp {
             Card::drawn(Drawer::new()?)
         }
 
+        #[cfg(test)]
+        pub fn memory(&self) -> u64 {
+            let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            unsafe {
+                let asked = self.by.dx.GetAdapter().and_then(|a| a.cast::<IDXGIAdapter3>()).and_then(|a| a.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info));
+                asked.map_or(0, |_| info.CurrentUsage)
+            }
+        }
+
         /// Another window, by the same drawer.
         pub fn another(&self) -> Result<Card> {
             Card::drawn(self.by.clone())
@@ -369,7 +466,7 @@ mod imp {
                     Ok((target, root))
                 })();
                 match made {
-                    Ok((target, root)) => Ok(Card { hwnd, by, _target: target, root, chain: None, place: (0, 0, 0, 0), shown: false, unseen: None, asked: None, mouse: false }),
+                    Ok((target, root)) => Ok(Card { hwnd, by, _target: target, root, chain: None, sheet: false, place: (0, 0, 0, 0), shown: false, unseen: None, asked: None, mouse: false }),
                     Err(e) => {
                         let _ = DestroyWindow(hwnd);
                         Err(e)
@@ -380,12 +477,23 @@ mod imp {
 
         pub fn show(&mut self, rgba: &[u8], (w, h): (usize, usize), (right, down): (usize, usize), (x, y): (i32, i32), room: (usize, usize)) -> Result<()> {
             let room = (room.0.max(right + w).max(1), room.1.max(down + h).max(1));
-            if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+            // (only as large as what is on it while it takes the mouse: around that the mouse is on the game)
+            let place = if self.mouse { (x, y, w as i32, h as i32) } else { (x, y, room.0 as i32, room.1 as i32) };
+            self.sheet = false;
+            self.put(rgba, (w, h), (right, down), room, (0, 0), place)
+        }
+
+        /// A drawing on a picture so large, so far right of and under the picture's corner; and that so far from the corner of the
+        /// window, which is there on the screen.
+        pub fn put(&mut self, rgba: &[u8], (w, h): (usize, usize), (right, down): (usize, usize), room: (usize, usize), off: (i32, i32), place: (i32, i32, i32, i32)) -> Result<()> {
+            if w == 0 || h == 0 || rgba.len() < w * h * 4 || right + w > room.0 || down + h > room.1 {
                 return Ok(());
             }
+            self.sheet |= off != (0, 0) || (room.0 as i32, room.1 as i32) != (place.2, place.3) && !self.mouse;
             unsafe {
-                // the picture on the card: made once for this size (and put into the window with the drawing already on it)
-                let new = self.chain.as_ref().is_none_or(|c| c.1 != room);
+                // the picture on the card: made once for this size and place (and put into the window with the drawing already on
+                // it: Windows shows what is drawn and where it lies at two moments, but a new picture in its place at one)
+                let new = self.chain.as_ref().is_none_or(|c| (c.1, c.2) != (room, off));
                 if new {
                     let desc = DXGI_SWAP_CHAIN_DESC1 {
                         Width: room.0 as u32,
@@ -399,9 +507,9 @@ mod imp {
                         AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
                         ..Default::default()
                     };
-                    self.chain = Some((self.by.factory.CreateSwapChainForComposition(&self.by.dx, &desc, None)?, room));
+                    self.chain = Some((self.by.factory.CreateSwapChainForComposition(&self.by.dx, &desc, None)?, room, off));
                 }
-                let Some((chain, _)) = &self.chain else { return Ok(()) };
+                let Some((chain, ..)) = &self.chain else { return Ok(()) };
                 // rubbed out, the drawing sent, shown
                 let to: ID3D11Texture2D = chain.GetBuffer(0)?;
                 let mut view = None;
@@ -415,10 +523,10 @@ mod imp {
                 self.by.dev.GetDeviceRemovedReason()?;
                 if new {
                     self.root.SetContent(chain)?;
+                    self.root.SetOffsetX2(off.0 as f32)?;
+                    self.root.SetOffsetY2(off.1 as f32)?;
                     self.by.dc.Commit()?;
                 }
-                // (only as large as what is on it while it takes the mouse: around that the mouse is on the game)
-                let place = if self.mouse { (x, y, w as i32, h as i32) } else { (x, y, room.0 as i32, room.1 as i32) };
                 if place != self.place || !self.shown {
                     if self.mouse && self.shown {
                         self.picture_is_there();
@@ -472,7 +580,7 @@ mod imp {
                 unsafe {
                     let _ = ShowWindow(self.hwnd, SW_HIDE);
                     // (and nothing left on it: what it showed last must not be there for a frame when it comes back)
-                    if let Some((chain, _)) = &self.chain
+                    if let Some((chain, ..)) = &self.chain
                         && let Ok(to) = chain.GetBuffer::<ID3D11Texture2D>(0)
                     {
                         let mut view = None;
@@ -482,6 +590,13 @@ mod imp {
                             self.by.ctx.ClearRenderTargetView(view, &[0.0; 4]);
                             let _ = chain.Present(0, DXGI_PRESENT(0));
                         }
+                    }
+                    // (a sheet may have been as large as the game's picture: its memory is not kept for the next time)
+                    if self.sheet {
+                        let _ = self.root.SetContent(None::<&windows::core::IUnknown>);
+                        let _ = self.by.dc.Commit();
+                        self.chain = None;
+                        self.by.ctx.Flush();
                     }
                 }
                 self.shown = false;
@@ -553,6 +668,57 @@ mod tests {
             let _ = DeleteDC(dc);
             ReleaseDC(None, all);
             out
+        }
+    }
+
+    /// What is drawn stays where it is on the screen, whole, in every frame, while the sheet it lies on is another one again and
+    /// again; what a new sheet takes, and the graphics card's memory for it. (By hand: a coloured square near the top left corner
+    /// of the screen for a few seconds.)
+    #[test]
+    #[ignore]
+    fn sheets_by_hand() {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        let mut win = Window::new();
+        assert_eq!(win.why_not(), None);
+        let (w, h) = (240usize, 120usize);
+        let rgba = [200u8, 40, 40, 255].repeat(w * h);
+        let (window, at) = ((0, 0, 1600, 1000), (300, 200));
+        let sheets = [(at.0, at.1, w as i32, h as i32), (0, 0, 1600, 1000), (at.0 - 40, 0, 900, 700), (0, at.1 - 10, 700, 400)];
+        let lay = |win: &mut Window, s: (i32, i32, i32, i32)| win.lay(&rgba, (w, h), ((at.0 - s.0) as usize, (at.1 - s.1) as usize), s, window);
+        assert!(lay(&mut win, sheets[0]));
+        settle(&mut win);
+        let (began, mut n, mut last, mut looks, mut off) = (Instant::now(), 0, Instant::now(), 0, 0);
+        while began.elapsed() < Duration::from_secs(4) {
+            if last.elapsed() > Duration::from_millis(37) {
+                (n, last) = (n + 1, Instant::now());
+                assert!(lay(&mut win, sheets[n % sheets.len()]));
+            }
+            win.pump();
+            // (its corners and its middle, and right beside it)
+            let part = screen(at.0 - 2, at.1 - 2, w as i32 + 4, h as i32 + 4);
+            let red = |x: usize, y: usize| { let c = part[y * (w + 4) + x]; c[0] > 180 && c[1] < 60 && c[2] < 60 };
+            let whole = [(3, 3), (w, 3), (3, h), (w, h), (w / 2, h / 2)].iter().all(|(x, y)| red(*x, *y)) && !red(0, h / 2) && !red(w + 3, h / 2);
+            (looks, off) = (looks + 1, off + u32::from(!whole));
+        }
+        println!("{n} sheets in 4 s, {looks} looks at the screen: {off} of them found it elsewhere, or not whole");
+        assert!(looks > 100 && off == 0);
+        win.hide();
+        // (and what they cost, off the screen)
+        for (cw, ch) in [(500, 300), (1100, 700), (2160, 1780), (3840, 2160)] {
+            let mut took = vec![];
+            for i in 0..40 {
+                let (x, began) = (i % 2, Instant::now());
+                assert!(win.lay(&rgba, (w, h), (0, 0), (x, 0, cw, ch), (-31000, -31000, 3841, 2160)));
+                took.push(began.elapsed().as_secs_f64() * 1e3);
+                std::thread::sleep(Duration::from_millis(8));
+            }
+            let there = win.memory();
+            took.sort_by(f64::total_cmp);
+            win.hide();
+            std::thread::sleep(Duration::from_millis(300));
+            println!("a new sheet of {cw} x {ch}: {:.2} ms, {:.2} at the most; {} MB of the graphics card's memory, {} once it is hidden", took[20], took[39], there >> 20, win.memory() >> 20);
         }
     }
 
