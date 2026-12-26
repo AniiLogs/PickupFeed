@@ -70,6 +70,13 @@ const QUICK: f64 = 0.25;
 const HINTS_GO: f64 = 0.1;
 /// One of the game's own that was lost without being seen to fade, and is found again within this, is the same one.
 const FOUND: Duration = Duration::from_millis(600);
+/// A row is so for as long as the game's own can be there, since it came or last said something new: the three seconds that
+/// the game gives each (a menu may have hidden it meanwhile); and for this long after it was lost.
+const LIVES: Duration = Duration::from_millis(3000);
+const ROW_FOUND: Duration = Duration::from_millis(250);
+/// What one says as the game takes it away is none of its own: the game fades it out, and a look or two may still have found
+/// it, grey, with the world showing through. Its picture is the one from before what changed so shortly before it was gone.
+const LAST_LOOKS: Duration = Duration::from_millis(500);
 /// What the looks don't agree on yet (it still slides in) is shown once they have all seen it for this long: more than one of
 /// them. What only one look took for something is not shown: it might stay for a quarter of a minute.
 const UNSURE: Duration = Duration::from_millis(90);
@@ -121,6 +128,19 @@ pub struct Told {
 }
 
 impl Told {
+    /// Until when it may be found again that was lost then, without being seen to fade; it came at `since`.
+    fn found_until(&self, lost: Instant, since: Instant) -> Instant {
+        match self.face {
+            Face::Row(..) => (lost + ROW_FOUND).max(since + LIVES),
+            Face::Flat(_) => lost + FOUND,
+        }
+    }
+
+    /// Whether that is this one, found again: it says the same, at its place or further up.
+    fn found_as(&self, t: &Told) -> bool {
+        t.from.1 < self.from.1 + 0.3 * t.next && self.says_as(t)
+    }
+
     /// Whether another one says the same.
     fn says_as(&self, other: &Told) -> bool {
         match (&self.face, &other.face) {
@@ -174,6 +194,9 @@ struct One {
     /// The game still has it. If not: since when, and whether it was seen to fade.
     own: bool,
     lost: Option<(Instant, bool)>,
+    /// When it came, or last said something new. And what it was before its picture last changed, and when that was.
+    since: Instant,
+    before: Option<(Told, Instant)>,
     phase: Phase,
     /// How far it is on its way (0 to 1), how long all of that takes (seconds), where it set out from and how strongly it
     /// showed there, and how much further it goes.
@@ -220,10 +243,23 @@ impl One {
         (self.from, self.on, self.takes, self.phase) = (self.now(), 0.0, m.takes(m.comes), Phase::Comes);
     }
 
+    /// Until when one like it, at its place or further up, is this one found again: its own was lost, but not seen to go.
+    fn found_until(&self) -> Option<Instant> {
+        self.lost.filter(|(_, faded)| !faded).map(|(when, _)| self.told.found_until(when, self.since))
+    }
+
     /// It makes room at once, while it goes.
     fn makes_room(&self) -> bool {
         matches!(self.phase, Phase::Closes | Phase::Goes(Why::Room))
     }
+}
+
+/// One that has gone before the game's own did: not shown again as long as the game has it.
+struct Done {
+    told: Told,
+    since: Instant,
+    /// Until when it may be found again, while the game does not seem to have it.
+    until: Option<Instant>,
 }
 
 /// The copies of one kind, from the first (the oldest) to the last.
@@ -231,8 +267,7 @@ pub struct Stage {
     what: What,
     all: Vec<One>,
     changed: bool,
-    /// What has gone before the game's own did, and what it said then: not shown again as long as the game has it.
-    done: Vec<(u32, u32)>,
+    done: Vec<Done>,
     /// What only one look has seen so far, and since when.
     unsure: Vec<(u32, Instant)>,
     /// The place of the game's list that the copies are told from; how far under its top the first one stands; and which
@@ -241,6 +276,8 @@ pub struct Stage {
     p: Place,
     first: f64,
     pub nearest: Way,
+    /// Where the game's list was when it last said something of this kind.
+    pub last: Place,
     /// Where their corner stands on the game's picture, whether that is certain yet (`stands_at`), how large they are shown,
     /// and the size of the picture.
     at: (f64, f64),
@@ -252,11 +289,13 @@ pub struct Stage {
     pub came: Option<Instant>,
     widest: f64,
     pub aside: Option<f64>,
+    /// How far they still are from where they are to stand since the map beside which they stand has moved (pixels).
+    pub drifts: (f64, f64),
 }
 
 impl Stage {
     pub fn new(what: What) -> Stage {
-        Stage { what, all: vec![], changed: false, done: vec![], unsure: vec![], p: Place { k: 1.0, left: 0.0, top: 0.0 }, first: 0.0, nearest: Way::Left, at: (0.0, 0.0), placed: false, by: 1.0, size: (0, 0), came: None, widest: 0.0, aside: None }
+        Stage { what, all: vec![], changed: false, done: vec![], unsure: vec![], p: Place { k: 1.0, left: 0.0, top: 0.0 }, last: Place { k: 1.0, left: 0.0, top: 0.0 }, first: 0.0, nearest: Way::Left, at: (0.0, 0.0), placed: false, by: 1.0, size: (0, 0), came: None, widest: 0.0, aside: None, drifts: (0.0, 0.0) }
     }
 
     /// How many there may be, and how high all of them together (units).
@@ -279,13 +318,33 @@ impl Stage {
         self.all.iter().filter(|c| c.phase != Phase::Closes).count()
     }
 
+    /// Whether one of them is on its way in or out.
+    pub fn moves(&self) -> bool {
+        self.all.iter().any(|c| matches!(c.phase, Phase::Comes | Phase::Goes(_)))
+    }
+
+    /// Whether the game still has something that has had its time here.
+    pub fn has_shown(&self) -> bool {
+        self.done.iter().any(|d| d.until.is_none())
+    }
+
     pub fn clear(&mut self) {
         *self = Stage { changed: true, ..Stage::new(self.what) };
     }
 
     /// Whether one of these is to come up here.
     pub fn takes(&self, there: &[Told]) -> bool {
-        there.iter().any(|t| t.live && !self.done.contains(&(t.id, t.turn)))
+        there.iter().any(|t| t.live && !self.is_done(t) && !self.all.iter().any(|c| c.told.id == t.id))
+    }
+
+    fn is_done(&self, t: &Told) -> bool {
+        self.done.iter().any(|d| (d.told.id, d.told.turn) == (t.id, t.turn))
+    }
+
+    /// Where the game's list is for what is here: where it is looked for now (`p`), or, while the game says nothing of this
+    /// kind, where that was when it last did (the looks go through the other places the list may be at meanwhile).
+    pub fn place(&self, there: &[Told], p: &Place) -> Place {
+        if self.all.is_empty() || there.iter().any(|t| t.live) { *p } else { self.last }
     }
 
     /// Where one stands that is so far under the list's top: left, top, right, foot, on the screen's own pixels.
@@ -349,8 +408,8 @@ impl Stage {
         let left = |to: f64, from: f64| if to == 0.0 { 0.0 } else { to - from };
         let to = (left(to.0, from.0.0), left(to.1, from.0.1));
         (c.from, c.to, c.on, c.takes, c.phase) = (from, to, 0.0, takes, Phase::Goes(why));
-        if c.own && matches!(why, Why::Over | Why::Room) {
-            self.done.push((c.told.id, c.told.turn));
+        if matches!(why, Why::Over | Why::Room) && (c.own || c.found_until().is_some()) {
+            self.done.push(Done { told: c.told.clone(), since: c.since, until: c.found_until() });
         }
         self.changed = true;
     }
@@ -359,36 +418,55 @@ impl Stage {
     /// always wanted). `p`: the place of its list. `at`: where the first one's corner would be, how large they are shown, and
     /// the size of the game's picture.
     pub fn sees(&mut self, there: &[Told], shown: bool, m: &Motion, now: Instant, p: &Place, (at, by, (cw, ch)): ((f64, f64), f64, (i32, i32))) {
+        let p = &self.place(there, p);
         // (the game draws in another size now: nothing of before fits)
         if !self.all.is_empty() && (self.p.k / p.k - 1.0).abs() > 0.002 {
             self.clear();
         }
+        self.last = *p;
         if self.all.is_empty() {
-            (self.p, self.widest, self.came, self.aside, self.at, self.placed) = (*p, 0.0, None, None, at, false);
+            (self.p, self.widest, self.came, self.aside, self.drifts, self.at, self.placed) = (*p, 0.0, None, None, (0.0, 0.0), at, false);
         }
         (self.by, self.size) = (by, (cw, ch));
         let by_so_much = ((self.p.left - p.left).round(), (self.p.top - p.top).round());
         let here = |t: &Told| Told { at: (t.at.0 + by_so_much.0 as i32, t.at.1 + by_so_much.1 as i32), from: (t.from.0 + by_so_much.0, t.from.1 + by_so_much.1), ..t.clone() };
-        self.done.retain(|(id, _)| there.iter().any(|t| t.id == *id));
+        for d in &mut self.done {
+            let of = there.iter().find(|t| t.id == d.told.id);
+            d.until = match (of, d.until) {
+                (Some(t), _) if t.live => None,
+                (Some(t), _) if t.fades => Some(now),
+                (_, None) => Some(d.told.found_until(now, d.since)),
+                (_, until) => until,
+            };
+        }
+        // (one that the game takes away has its number until it is gone: it does not come back under that)
+        self.done.retain(|d| there.iter().any(|t| t.id == d.told.id) || d.until.is_none_or(|until| now < until));
         self.unsure.retain(|(id, _)| there.iter().any(|t| t.id == *id));
         for c in self.all.iter_mut().filter(|c| c.own) {
             let of = there.iter().find(|t| t.id == c.told.id);
             if !of.is_some_and(|t| t.live) {
                 (c.own, c.lost, self.changed) = (false, Some((now, of.is_some_and(|t| t.fades))), true);
+                if let Some((told, _)) = c.before.take_if(|(_, when)| now.duration_since(*when) < LAST_LOOKS) {
+                    c.told = Told { id: c.told.id, turn: c.told.turn, ..told };
+                }
             }
         }
         for t in there.iter().filter(|t| t.live) {
             let t = here(t);
             // (the same as before; or one that was lost for a moment, at its place or further up)
             let known = self.all.iter().position(|c| c.told.id == t.id && c.phase != Phase::Closes).or_else(|| {
-                let lost = |c: &One| !c.own && c.phase != Phase::Closes && c.lost.is_some_and(|(when, faded)| !faded && now.duration_since(when) < FOUND);
-                self.all.iter().position(|c| lost(c) && t.from.1 < c.told.from.1 + 0.3 * t.next && c.told.says_as(&t))
+                let lost = |c: &One| !c.own && c.phase != Phase::Closes && c.found_until().is_some_and(|until| now < until);
+                self.all.iter().position(|c| lost(c) && c.told.found_as(&t))
             });
             if let Some(i) = known {
                 self.again(i, t, shown, m, now);
                 continue;
             }
-            if !shown || self.done.contains(&(t.id, t.turn)) {
+            // (nor is one that has had its time already another one because it was lost for a moment)
+            if let Some(d) = self.done.iter_mut().find(|d| d.until.is_some_and(|until| now < until) && d.told.id != t.id && d.told.found_as(&t)) {
+                (d.told.id, d.told.turn, d.until) = (t.id, t.turn, None);
+            }
+            if !shown || self.is_done(&t) {
                 continue;
             }
             if !t.sure {
@@ -404,7 +482,7 @@ impl Stage {
                     continue;
                 }
             }
-            self.done.retain(|(id, _)| *id != t.id);
+            self.done.retain(|d| d.told.id != t.id);
             self.adds(t, m, now);
         }
         // (no more than there is room for: the oldest make way for the newest)
@@ -416,6 +494,12 @@ impl Stage {
                 break;
             }
             self.leave(standing[0], Why::Room, m);
+        }
+        // (nor do those that go keep the newest from their places: a slow way out may take longer than the next ones to come)
+        while self.all.iter().filter(|c| !c.makes_room()).map(|c| c.told.next * c.room).sum::<f64>() > high + 1.0
+            && let Some(c) = self.all.iter_mut().find(|c| matches!(c.phase, Phase::Goes(Why::Taken | Why::Over)))
+        {
+            c.phase = Phase::Goes(Why::Room);
         }
     }
 
@@ -433,6 +517,16 @@ impl Stage {
         };
         self.changed |= !same || !hints || c.told.ring != t.ring || c.told.hint != t.hint;
         let new = c.told.id == t.id && c.told.turn != t.turn;
+        if new {
+            c.since = now;
+        }
+        if !same && matches!(t.face, Face::Flat(_)) && c.before.as_ref().is_none_or(|(_, when)| now.duration_since(*when) >= LAST_LOOKS) {
+            c.before = Some((c.told.clone(), now));
+        }
+        // (found again under another number: what has had its time has it under that one)
+        for d in self.done.iter_mut().filter(|d| c.told.id != t.id && d.told.id == c.told.id) {
+            (d.told.id, d.told.turn, d.until) = (t.id, t.turn, None);
+        }
         (c.told, c.own, c.lost) = (t, true, None);
         match c.phase {
             // (it says something new: its time begins again)
@@ -440,7 +534,7 @@ impl Stage {
             Phase::Goes(Why::Over) if new => {
                 let id = c.told.id;
                 c.comes(m);
-                self.done.retain(|(d, _)| *d != id);
+                self.done.retain(|d| d.told.id != id);
             }
             Phase::Goes(Why::Taken | Why::Bare) if shown => c.comes(m),
             _ => {}
@@ -462,7 +556,7 @@ impl Stage {
         let i = self.all.iter().position(|c| c.own && c.told.from.1 > t.from.1 + 0.5).unwrap_or(self.all.len());
         // (one that is older than all of those there is room for: it has had its time)
         if i == 0 && self.all.iter().filter(|c| c.is_there()).count() >= self.most().0 {
-            self.done.push((t.id, t.turn));
+            self.done.push(Done { told: t, since: now, until: None });
             return;
         }
         let from = self.far(m.comes, &t, self.down(i), false);
@@ -471,6 +565,8 @@ impl Stage {
         self.all.insert(i, One {
             own: true,
             lost: None,
+            since: now,
+            before: None,
             phase: Phase::Comes,
             on: 0.0,
             takes: m.takes(m.comes),
@@ -867,6 +963,88 @@ mod tests {
             p.on(200, &[]);
             p.on(1000, &[told(3, 0)]);
             assert_eq!(p.s.len(), if stays.is_some() { 2 } else { 1 });
+        }
+    }
+
+    /// A row of the game's list, with words of its own.
+    fn row(id: u32, words: usize, place: usize) -> Told {
+        let mut r = rows::sample(&P, place, 3, (&[255; 200 * 20], 200, 20));
+        r.sign.iter_mut().enumerate().for_each(|(i, s)| *s = ((i * (words + 3) * 7919) % 251) as u8);
+        rows::told(r, id, &P)
+    }
+
+    /// What has had its time does not come back while the game's own still stands, though that was lost for a moment meanwhile,
+    /// was read as something else for a look, or was lost just as the copy left; the next one like it comes.
+    #[test]
+    fn what_has_had_its_time_does_not_come_back() {
+        let m = motion(Way::Fade, Way::Fade, 0.1, Some(1.0));
+        for (away, with) in [(320, vec![]), (48, vec![Told { sure: false, ..row(8, 5, 0) }]), (1200, vec![])] {
+            let mut p = Play::new(What::Rows, m);
+            p.on(1500, &[row(1, 2, 0)]);
+            assert!(p.s.is_empty() && p.s.has_shown());
+            p.on(away, &with);
+            let back = p.on(2700 - away, &[row(3, 2, 0)]);
+            assert!(back.iter().all(Vec::is_empty) && p.s.has_shown(), "away for {away} ms: it came back");
+            // (seen to go; the next one says the same)
+            p.on(100, &[Told { live: false, fades: true, ..row(3, 2, 0) }]);
+            assert!(!p.s.has_shown());
+            p.on(200, &[row(4, 2, 0)]);
+            assert_eq!(p.s.len(), 1, "away for {away} ms: the next one");
+        }
+        // (the copy goes while the game's own is lost, and that is found again after it, or on its way)
+        for back in [1300, 1160] {
+            let mut p = Play::new(What::Rows, m);
+            p.on(1000, &[row(1, 2, 0)]);
+            p.on(back - 1000, &[]);
+            let back = p.on(1200, &[row(2, 2, 0)]);
+            assert!(back.iter().skip(8).all(Vec::is_empty), "it came back");
+            // (what says something else is another one)
+            p.on(200, &[row(2, 2, 0), row(5, 9, 1)]);
+            assert_eq!(p.s.len(), 1);
+        }
+        // (a card or a message: for a moment, as before)
+        let mut p = Play::new(What::Catch, m);
+        p.on(1500, &[told(1, 0)]);
+        p.on(300, &[]);
+        assert!(p.on(1000, &[Told { id: 2, ..told(1, 0) }]).iter().all(Vec::is_empty));
+        p.on(700, &[]);
+        p.on(200, &[Told { id: 3, ..told(1, 0) }]);
+        assert_eq!(p.s.len(), 1);
+    }
+
+    /// A menu hides the game's row for a second while its copy stands: it is the same row after that. One that comes when the
+    /// first one can't be there any more is another.
+    #[test]
+    fn a_row_out_of_sight_for_a_second_is_not_there_twice() {
+        let mut p = Play::new(What::Rows, motion(Way::Left, Way::Left, 0.3, Some(15.0)));
+        p.on(1000, &[row(1, 2, 0)]);
+        p.on(1100, &[]);
+        assert!(p.on(800, &[row(2, 2, 0)]).iter().all(|s| s.len() == 1), "it stands there twice");
+        p.on(500, &[]);
+        p.on(500, &[row(3, 2, 0)]);
+        assert_eq!(p.s.len(), 2);
+        // (nor is one under it that says the same it)
+        let mut p = Play::new(What::Rows, motion(Way::Left, Way::Left, 0.3, Some(15.0)));
+        p.on(1000, &[row(1, 2, 0)]);
+        p.on(500, &[]);
+        p.on(500, &[row(2, 2, 1)]);
+        assert_eq!(p.s.len(), 2);
+    }
+
+    /// The last look or two found it as the game took it away, grey: it stands there as it was before. What it has said for a
+    /// while it goes on saying.
+    #[test]
+    fn it_does_not_stay_grey() {
+        let own = |s: &Stage| if let Face::Flat(rgba) = &s.all[0].told.face { rgba[0] } else { 0 };
+        let grey = |by: u8| Told { face: Face::Flat(Rc::new([by, 80, 90, 160].repeat(300 * 100))), ..told(1, 0) };
+        for (looks, stays) in [(vec![(120, 9)], 67), (vec![(48, 9), (120, 10)], 67), (vec![(120, 9), (120, 10), (120, 11)], 67), (vec![(700, 9)], 9), (vec![(700, 9), (100, 10)], 9)] {
+            let mut p = Play::new(What::Others, motion(Way::Fade, Way::Fade, 0.1, Some(6.0)));
+            p.on(1500, &[told(1, 0)]);
+            for (ms, by) in &looks {
+                p.on(*ms, &[grey(*by)]);
+            }
+            p.on(1000, &[]);
+            assert_eq!(own(&p.s), stays, "{looks:?}");
         }
     }
 

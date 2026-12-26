@@ -39,8 +39,13 @@ pub fn film(size: (i32, i32), app: std::rc::Rc<RefCell<impl MadeUp + 'static>>, 
 }
 
 fn app(size: (i32, i32), pickups: &[Pickup], said: &[Said], until: u64) -> std::rc::Rc<RefCell<App>> {
+    app_on(1, size, pickups, said, until)
+}
+
+/// The same, over another ground (`grounds`).
+fn app_on(ground: usize, size: (i32, i32), pickups: &[Pickup], said: &[Said], until: u64) -> std::rc::Rc<RefCell<App>> {
     let p = Place::of(size.0, size.1);
-    let (_, world, pan) = grounds(p.k).swap_remove(1);
+    let (_, world, pan) = grounds(p.k).swap_remove(ground);
     std::rc::Rc::new(RefCell::new(App {
         t: 0, p, pickups: pickups.to_vec(), game: game(pickups, NO_CARDS, until + 100), said: said.to_vec(), world, pan, gaps: vec![], asked: None, every: 200, served: None, handed: None, last: None, taken: 0, under: None,
     }))
@@ -105,11 +110,10 @@ fn shown(film: &Film, what: What, motion: Motion, place: Option<(f64, f64)>, nam
         }
         // (and nothing of it is cut off by its window, but by the picture's own edges)
         if let Some(at) = steps[what as usize].1.filter(|_| n % 5 == 0) {
-            let (room, stands) = room_at(stage, &motion, &p, 1.0, at, film.size);
-            let within = stage.drawn(1.0, at, (stands.0, stands.1, room.0 as i32, room.1 as i32));
-            let all = stage.drawn(1.0, at, (0, 0, film.size.0, film.size.1));
-            assert_eq!(within.map(|d| (d.at, d.size)), all.map(|d| (d.at, d.size)), "{name}: cut off at step {n}");
-            assert!(stands.0 >= 0 && stands.1 >= 0 && stands.0 + room.0 as i32 <= film.size.0 && stands.1 + room.1 as i32 <= film.size.1, "{name}: past the picture's edge");
+            let ways = room_at(stage, &motion, &p, 1.0, at, film.size);
+            let all = stage.drawn(1.0, at, (0, 0, film.size.0, film.size.1)).map(|d| (d.at.0, d.at.1, d.size.0 as i32, d.size.1 as i32));
+            assert!(all.is_none_or(|all| both(all, ways) == all), "{name}: outside its ways at step {n}: {all:?} of {ways:?}");
+            assert!(ways.0 >= 0 && ways.1 >= 0 && ways.0 + ways.2 <= film.size.0 && ways.1 + ways.3 <= film.size.1, "{name}: past the picture's edge");
         }
         last = each;
         if n > film.all.len() && feed.stages.iter().all(Stage::is_empty) {
@@ -327,6 +331,377 @@ fn the_samples_play() {
             assert_eq!(most, [3, 1, 1], "{size:?}");
             assert!((last - long).abs() < 0.15, "{size:?}, {motion:?}: over after {last:.2} s");
         }
+    }
+}
+
+/// A film, shown with this motion: what is on the stage at every step, until all is gone.
+fn steps_of(film: &Film, what: What, motion: Motion, mut each: impl FnMut(usize, &Stage)) {
+    let mut feed = Feed::with(None, Window::none());
+    let (wanted, t0, none) = (Wanted { motion, ..BOTH }, Instant::now(), vec![]);
+    (feed.stirred.0, feed.staged) = (t0, true);
+    for n in 0..film.all.len() + 1200 {
+        let now = t0 + Duration::from_millis(16 * n as u64);
+        feed.puts(what, film.all.get(n).map_or(&none, |all| &all[what as usize]), true, &wanted, &film.p, film.size, now);
+        feed.steps(&wanted, &film.p, film.size, now);
+        each(n, &feed.stages[what as usize]);
+        if n > film.all.len() && feed.stages.iter().all(Stage::is_empty) {
+            return;
+        }
+    }
+    panic!("something is left on the screen");
+}
+
+/// Many pickups at once and slow ways: those that go don't keep the newest from their places. A moment after it has come up
+/// each one stands at one of the five places that the list has room for.
+#[test]
+fn slow_ways_out_leave_the_newest_their_places() {
+    let run: Vec<Pickup> = (0..10).map(|n| pickup(n, [4, 1, 3, 2, 3][n % 5], 400 + 300 * n as u64, 3000)).collect();
+    let film = filmed(SIZE, &run, &[], 14_000);
+    let place = 136.0 * film.p.k;
+    for (moves, stays) in [(1.5, None), (1.5, Some(1.0)), (1.0, Some(3.0)), (0.25, None)] {
+        for goes in [Way::Left, Way::Fade, Way::Bottom] {
+            let motion = Motion { comes: Some(Way::Fade), goes: Some(goes), moves: Some(moves), stays };
+            // (each: when it came, and how strongly it showed at the last step)
+            let (mut came, mut far) = (BTreeMap::<u32, (usize, f64)>::new(), 0.0f64);
+            steps_of(&film, What::Rows, motion, |n, stage| {
+                for (id, (_, top, ..), strong, _) in stage.each() {
+                    let one = came.entry(id).or_insert((n, 0.0));
+                    // (standing, or on its way in)
+                    if n - one.0 > 25 && strong >= one.1 && strong > 0.0 {
+                        far = far.max(top / place);
+                    }
+                    one.1 = strong;
+                }
+            });
+            println!("{moves} s, {stays:?}, {goes:?}: {} rows, the lowest {far:.2} places down", came.len());
+            assert_eq!(came.len(), run.len(), "{motion:?}");
+            assert!(far < 4.2, "{motion:?}: one stood {far:.2} places down");
+        }
+    }
+}
+
+/// The game counts a row up where it stands: that is something new, whatever has been shown of it by then; and what only
+/// stands there never is, whatever passes behind it.
+#[test]
+fn a_count_that_goes_up_is_something_new() {
+    let words = |end: f64| vec![(170.0, 400.0), (440.0, end)];
+    let one = |end: f64| Pickup { words: words(end), quality: 3, comes: 400, stays: 4000 };
+    for ground in 0..4 {
+        for (from, to) in [(466.0, 479.0), (479.0, 466.0), (492.0, 505.0), (479.0, 479.0)] {
+            let app = app_on(ground, SIZE, &[one(from)], &[], 5200);
+            let on = |t: u64| {
+                let mut a = app.borrow_mut();
+                a.t = t;
+                if t >= 2600 {
+                    a.pickups[0].words = words(to);
+                }
+            };
+            let film = film(SIZE, app.clone(), on, 5200);
+            let rows: Vec<&Told> = film.all.iter().flat_map(|all| &all[0]).collect();
+            let (ids, turns) = (rows.iter().map(|r| r.id).max().unwrap() - rows[0].id, rows.iter().map(|r| r.turn).max().unwrap());
+            let name = format!("ground {ground}, from {from} to {to}");
+            assert_eq!((ids, turns), (0, u32::from(from != to)), "{name}");
+            if from == to {
+                continue;
+            }
+            // (1 s: the first has gone by then; 3 s: it stands there, and its time begins again)
+            for (stays, times) in [(1.0, 2), (3.0, 1)] {
+                let motion = Motion { comes: Some(Way::Pop), goes: Some(Way::Pop), moves: None, stays: Some(stays) };
+                let (mut on, mut stood, mut began) = (false, 0, 0);
+                steps_of(&film, What::Rows, motion, |_, stage| {
+                    began += u32::from(!on && stage.len() > 0);
+                    on = stage.len() > 0;
+                    stood += u32::from(on);
+                });
+                let whole = f64::from(stood) * 0.016;
+                assert_eq!(began, times, "{name}, stays {stays}");
+                assert!(if times == 2 { (whole - 2.0).abs() < 0.1 } else { (4.9..5.4).contains(&whole) }, "{name}, stays {stays}: there for {whole:.2} s");
+            }
+        }
+    }
+}
+
+/// Rows that stand, over every ground: none of them ever says something else.
+#[test]
+fn what_stands_says_nothing_new() {
+    let run: Vec<Pickup> = (0..8).map(|n| pickup(n, [4, 1, 3, 2, 5, 3, 6, 2][n], 400 + 900 * n as u64, 3000)).collect();
+    for size in [SIZE, (1280, 720)] {
+        for ground in 0..4 {
+            let app = app_on(ground, size, &run, &[], 11_000);
+            let film = film(size, app.clone(), |t| app.borrow_mut().t = t, 11_000);
+            let turned: BTreeMap<u32, u32> = film.all.iter().flat_map(|all| &all[0]).filter(|t| t.turn > 0).map(|t| (t.id, t.turn)).collect();
+            assert!(turned.is_empty(), "{size:?}, ground {ground}: {turned:?}");
+        }
+    }
+}
+
+/// The same thing picked up again and again, one row at a time, the next right after the game has taken the last one away: each
+/// has its own copy, however the looks fall.
+#[test]
+fn the_next_one_like_it_is_another_one() {
+    for beat in 0..12u64 {
+        for apart in [3300, 3400] {
+            let run: Vec<Pickup> = (0..4).map(|n| pickup(1, 3, 400 + 17 * beat + apart * n, 3000)).collect();
+            let film = filmed(SIZE, &run, &[], 400 + 17 * beat + apart * 4 + 400);
+            let motion = Motion { comes: Some(Way::Fade), goes: Some(Way::Fade), moves: Some(0.25), stays: Some(15.0) };
+            let mut most = 0;
+            steps_of(&film, What::Rows, motion, |_, stage| most = most.max(stage.len()));
+            assert_eq!(most, 4, "{apart} ms apart, beat {beat}");
+        }
+    }
+}
+
+/// A message that stays longer than the game's own shows what that said while it stood, not what the last looks made of it as
+/// it faded out, however the looks fall.
+#[test]
+fn a_message_stays_as_it_stood() {
+    let (mut grey, mut most) = (0, 0.0f64);
+    for beat in 0..12u64 {
+        let said = [Said { which: (0, 0), comes: 400 + 17 * beat, stays: 1700 }];
+        let film = filmed(SIZE, &[], &said, 3000);
+        let motion = Motion { comes: Some(Way::Fade), goes: Some(Way::Fade), moves: Some(0.25), stays: Some(6.0) };
+        let (mut stood, mut last) = (None, None);
+        steps_of(&film, What::Others, motion, |n, stage| {
+            let drawn = stage.drawn(1.0, (600.0, 300.0), (0, 0, SIZE.0, SIZE.1)).map(|d| (d.rgba, d.size));
+            match n {
+                80 => stood = drawn,
+                250 => last = drawn,
+                _ => {}
+            }
+        });
+        let ((a, size), (b, now)) = (stood.expect("it stands after 1.3 s"), last.expect("it stands after 4 s"));
+        assert_eq!(size, now, "beat {beat}");
+        let off = a.iter().zip(&b).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / a.len() as f64;
+        (grey, most) = (grey + u32::from(off > 1.5), most.max(off));
+    }
+    assert_eq!(grey, 0, "of 12 beats; the most is {most:.1} levels off");
+}
+
+/// A feed that shows what it does on paper, in a time of its own.
+fn on_paper(size: (i32, i32)) -> (Feed, Game, Rect, Instant) {
+    let mut feed = Feed::with(None, Window::on_paper());
+    feed.resized(size);
+    let t0 = Instant::now();
+    (feed.pictured, feed.stepped, feed.next_look, feed.stirred.0, feed.lies, feed.steps_at) = (t0, t0, t0, t0, Some(true), Some(t0));
+    let game = Game { window: 1, size, pictured: true, screen_copy: true, source: 3, clean: false, burst: false };
+    (feed, game, (40, 30, size.0, size.1), t0)
+}
+
+/// Where the window of this kind shows something: the drawing's corner and size on the game's picture, and its sheet.
+fn on_screen(feed: &mut Feed, what: What, client: Rect) -> Option<(Rect, Rect)> {
+    let paper = feed.window(window_of(what))?.paper.clone()?;
+    let (_, size, at, sheet) = paper.on?;
+    Some(((at.0 - client.0, at.1 - client.1, size.0 as i32, size.1 as i32), (sheet.0 - client.0, sheet.1 - client.1, sheet.2, sheet.3)))
+}
+
+/// Show me, pressed again and again: every time it plays from the beginning; what is not wanted is not in it; and another size
+/// of the game's window half way begins it anew.
+#[test]
+fn show_me_plays_from_the_beginning_every_time() {
+    for moves in [0.25, 0.4, 1.5] {
+        let motion = Motion { comes: Some(Way::Left), goes: Some(Way::Right), moves: Some(moves), stays: Some(1.0) };
+        let (mut feed, game, client, t0) = on_paper(SIZE);
+        let mut ms = 0;
+        for (press, wanted) in [Wanted { motion, ..BOTH }, Wanted { motion, ..BOTH }, Wanted { motion, catch: false, ..BOTH }, Wanted { motion, ..BOTH }].iter().enumerate() {
+            feed.begin_try();
+            assert!(feed.trying.is_some());
+            let (mut first, mut most, mut steps) = (true, [0; 3], 0);
+            while feed.trying.is_some() {
+                let now = t0 + Duration::from_millis(ms);
+                feed.steps_at = Some(now);
+                // (the game's window is made smaller half way)
+                let client = if press == 3 && steps > 60 { (40, 30, 1280, 720) } else { client };
+                let wait = feed.tries(wanted, game, client, now);
+                if std::mem::take(&mut first) {
+                    for s in feed.stages.iter().filter(|s| !s.is_empty()) {
+                        let strong = s.each()[0].2;
+                        assert!(strong <= 1.0 - (1.0 - 0.017 / moves).powi(3), "{moves} s, press {press}: {strong:.2} of it is there at the first step");
+                    }
+                }
+                for (m, s) in most.iter_mut().zip(&feed.stages) {
+                    *m = s.len().max(*m);
+                }
+                ms += (wait.as_millis() as u64).clamp(2, 50);
+                steps += 1;
+                assert!(steps < 2000, "it does not end");
+            }
+            assert_eq!(most, [3, usize::from(wanted.catch), 1], "{moves} s, press {press}");
+            assert!(What::ALL.iter().all(|w| on_screen(&mut feed, *w, client).is_none()) && feed.stages.iter().all(Stage::is_empty));
+            // (while the player sets something else on the page)
+            ms += 1500;
+        }
+    }
+}
+
+/// The size is changed on the page while the samples stand there: they follow at once. And the map that they stand beside is
+/// found when it comes up only after they do; when it is off again they stay.
+#[test]
+fn the_samples_follow_the_page_and_the_map() {
+    let motion = Motion { comes: Some(Way::Fade), goes: Some(Way::Fade), moves: Some(0.1), stays: Some(10.0) };
+    let (mut feed, game, client, t0) = on_paper(SIZE);
+    let mut wanted = Wanted { motion, ..BOTH };
+    feed.begin_try();
+    let map = (0, 300, 900, 780);
+    let mut seen = vec![];
+    for n in 0..400u64 {
+        let now = t0 + Duration::from_millis(16 * n);
+        feed.steps_at = Some(now);
+        feed.maps = if (120..180).contains(&n) { vec![map] } else { vec![] };
+        if n == 300 {
+            wanted.sizes = [150; 3];
+        }
+        feed.tries(&wanted, game, client, now);
+        seen.push(on_screen(&mut feed, What::Others, client));
+    }
+    let at = |n: usize| seen[n].unwrap().0;
+    assert!(at(110).0 < map.2, "beside no map: {:?}", at(110));
+    assert!(at(175).0 >= map.2 - 60 && at(290) == at(175), "beside the map, and still there without it: {:?}, {:?}", at(175), at(290));
+    let most = (120..175).map(|n| (at(n).0 - at(n - 1).0).abs()).max().unwrap();
+    assert!(most < (at(175).0 - at(110).0) / 3, "it leapt {most} pixels to the map");
+    assert!(at(300).2 > at(299).2 * 14 / 10 && at(300).2 == at(330).2, "as large as it was: {:?}, {:?}", at(299), at(300));
+}
+
+/// The whole feed on paper, with what the game says read from its pictures: `each` sees it after every turn.
+fn turns(size: (i32, i32), run: &[Pickup], until: u64, mut wants: impl FnMut(u64, &mut Feed) -> Wanted, mut each: impl FnMut(u64, &mut Feed, Rect)) {
+    let app = app(size, run, &[], until + 1000);
+    let (mut feed, game, client, t0) = on_paper(size);
+    feed.reader.made_up = Some(app.clone());
+    let mut t = 0;
+    while t < until {
+        app.borrow_mut().t = t / 2 * 2;
+        let now = t0 + Duration::from_millis(t);
+        feed.steps_at = Some(now);
+        let wanted = wants(t, &mut feed);
+        if now >= feed.next_look {
+            feed.next_look = now + feed.look(game, client, &wanted, now);
+        }
+        let wait = feed.presents(&wanted, game, client, now);
+        each(t, &mut feed, client);
+        t += (wait.as_millis() as u64).max(2);
+    }
+}
+
+/// What is drawn on is large while something slides, made once for that, and only as large as what is there once it stands; and
+/// whatever it is drawn on, all of it is where it belongs.
+#[test]
+fn what_stands_has_no_more_than_it_needs() {
+    let run = [pickup(0, 4, 500, 3000), pickup(1, 3, 900, 3000), pickup(2, 2, 9000, 3000)];
+    for (comes, goes, by) in [(Way::Left, Way::Bottom, 100), (Way::Edge, Way::Top, 200), (Way::Fade, Way::Fade, 100), (Way::Right, Way::Right, 50)] {
+        let motion = Motion { comes: Some(comes), goes: Some(goes), moves: Some(0.4), stays: Some(6.0) };
+        let wanted = Wanted { motion, rows_at: Some((0.4, 0.4)), sizes: [by; 3], ..BOTH };
+        let (mut quiet, mut large) = (0, 0);
+        turns(SIZE, &run, 17_500, |_, _| wanted, |t, feed, client| {
+            let shows = on_screen(feed, What::Rows, client);
+            let (stage, at) = (&feed.stages[0], feed.sheets[0].at);
+            let all = stage.drawn(f64::from(by) / 100.0, at, (0, 0, SIZE.0, SIZE.1)).map(|d| (d.at.0, d.at.1, d.size.0 as i32, d.size.1 as i32));
+            assert_eq!(shows.map(|s| s.0), all, "{comes:?}, {goes:?}, {t} ms");
+            let Some((needs, sheet)) = shows else { return };
+            large = large.max(area(sheet));
+            // (both stand from 1.5 s on, a look at least every fifth of a second; the last one alone from 9.6 s on)
+            if (2200..6500).contains(&t) || (10_500..15_000).contains(&t) {
+                assert!(!is_large(sheet, needs), "{comes:?}, {goes:?}, {t} ms: {needs:?} on {sheet:?}");
+                quiet += 1;
+            }
+        });
+        let sheets = feed_sheets(&run, wanted);
+        println!("{comes:?}, {goes:?}, {by} %: {quiet} turns while they stand; the largest sheet {:.2} million pixels; {sheets} sheets", large as f64 / 1e6);
+        assert!(quiet > 20 && sheets <= 14, "{comes:?}, {goes:?}: {quiet} turns, {sheets} sheets");
+    }
+}
+
+/// How many sheets a run of pickups takes.
+fn feed_sheets(run: &[Pickup], wanted: Wanted) -> u32 {
+    let mut sheets = 0;
+    turns(SIZE, run, 17_500, |_, _| wanted, |_, feed, _| sheets = feed.window(0).and_then(|w| w.paper.as_ref()).map_or(0, |p| p.sheets));
+    sheets
+}
+
+/// With nothing set nothing is ever on a stage; and from one to the other, with rows standing there, nothing of the one before
+/// is left, and the feed rests as before.
+#[test]
+fn with_nothing_set_nothing_is_staged() {
+    let run = [pickup(0, 4, 500, 3000), pickup(1, 3, 900, 3000), pickup(2, 2, 5000, 3000)];
+    let set = Motion { comes: Some(Way::Left), goes: Some(Way::Left), moves: Some(0.4), stays: Some(9.0) };
+    let mut staged = vec![];
+    turns(SIZE, &run, 9000, |t, _| Wanted { motion: if (1500..2500).contains(&t) || (6000..6500).contains(&t) { set } else { Motion::UNSET }, ..BOTH }, |t, feed, client| {
+        let on = feed.stages.iter().any(|s| !s.is_empty());
+        let set = (1500..2500).contains(&t) || (6000..6500).contains(&t);
+        assert!(set || !on, "{t} ms: something is on a stage");
+        assert!(set || feed.sheets[2].cover.looked.is_none() && on_screen(feed, What::Catch, client).is_none());
+        staged.push((t, on));
+        let seen = feed.stages[0].each().iter().any(|c| c.2 > 0.5);
+        if set && seen || (1200..1500).contains(&t) || (2520..3400).contains(&t) {
+            assert!(on_screen(feed, What::Rows, client).is_some(), "{t} ms: nothing on the screen");
+        }
+    });
+    assert!(staged.iter().filter(|s| s.1).count() > 20);
+    // (a map was looked for there that lay on a catch: that is not wanted any more either)
+    let (mut feed, .., t0) = on_paper(SIZE);
+    feed.sheets[2].cover.found(true, t0);
+    feed.staged = true;
+    let now = t0 + Duration::from_millis(400);
+    (feed.next_look, feed.steps_at) = (now + Duration::from_millis(200), Some(now));
+    let game = Game { window: 1, size: SIZE, pictured: true, screen_copy: true, source: 3, clean: false, burst: false };
+    let wait = feed.presents(&BOTH, game, (0, 0, SIZE.0, SIZE.1), now);
+    assert!(wait >= Duration::from_millis(150), "it turns again after {wait:?}");
+}
+
+/// A copy that has had its time while the game's own still stands: that is what the page is told, not that nothing covers it.
+#[test]
+fn the_page_knows_what_was_shown() {
+    let motion = Motion { comes: Some(Way::Fade), goes: Some(Way::Fade), moves: Some(0.1), stays: Some(1.0) };
+    let mut said = vec![];
+    turns(SIZE, &[pickup(0, 4, 500, 3000)], 5000, |_, _| Wanted { motion, ..BOTH }, |t, feed, _| said.push((t, feed.repeats, feed.was_shown)));
+    let at = |t: u64| said.iter().rev().find(|s| s.0 <= t).map(|s| (s.1, s.2)).unwrap();
+    assert_eq!([at(400), at(1300), at(2700), at(4800)], [(false, false), (true, false), (false, true), (false, false)]);
+}
+
+/// The map is moved while something stands beside it, and the next pickup comes: all of them go over to where it is now, evenly.
+#[test]
+fn they_go_along_with_the_map() {
+    let run = [pickup(0, 4, 500, 3000), pickup(1, 3, 3000, 3000)];
+    let motion = Motion { comes: Some(Way::Fade), goes: Some(Way::Fade), moves: Some(0.2), stays: Some(9.0) };
+    let mut at: Vec<(u64, f64)> = vec![];
+    turns(SIZE, &run, 7000, |t, feed| {
+        feed.maps = vec![if t < 1800 { (0, 500, 600, 580) } else { (0, 400, 1000, 680) }];
+        Wanted { motion, ..BOTH }
+    }, |t, feed, _| if feed.sheets[0].corner.is_some() { at.push((t, feed.sheets[0].at.0)) });
+    let x = |t: u64| at.iter().rev().find(|a| a.0 <= t).unwrap().1;
+    assert!((600.0..700.0).contains(&x(1500)) && x(2900) == x(1500), "beside the first: {}, {}", x(1500), x(2900));
+    assert!((1000.0..1100.0).contains(&x(4500)), "beside the other: {}", x(4500));
+    let leap = at.windows(2).map(|w| (w[1].1 - w[0].1).abs() / (w[1].0 - w[0].0).max(1) as f64).fold(0.0, f64::max);
+    assert!(leap < 8.0, "{leap:.1} pixels in a millisecond");
+}
+
+/// While the game says nothing, the list is looked for at the other places it may be at: what still stands there stays where it
+/// is, also where such a place has another scale.
+#[test]
+fn what_stands_does_not_follow_the_search() {
+    let size = (2560, 1080);
+    let (mut feed, game, client, t0) = on_paper(size);
+    let places = feed.places.clone();
+    let p = places[feed.at];
+    let others: Vec<usize> = (0..places.len()).filter(|i| !places[*i].near(&p, 0.01, 6.0)).collect();
+    assert!(others.iter().any(|i| (places[*i].k / p.k - 1.0).abs() > 0.01) || others.iter().any(|i| (places[*i].left - p.left).abs() > 50.0), "{places:?}");
+    let wanted = Wanted { motion: Motion { comes: Some(Way::Fade), goes: Some(Way::Fade), moves: Some(0.1), stays: Some(9.0) }, ..BOTH };
+    let there: Vec<Told> = samples(&wanted, &p).into_iter().filter(|s| s.0 == What::Rows).map(|s| s.1).collect();
+    let mut stood = None;
+    for n in 0..300u64 {
+        let now = t0 + Duration::from_millis(16 * n);
+        feed.steps_at = Some(now);
+        if n < 60 {
+            feed.puts(What::Rows, &there, true, &wanted, &p, size, now);
+        } else {
+            // (one place after the other, as something of the world looks like a bar there)
+            feed.at = others[(n as usize / 30) % others.len()];
+            feed.sees(&wanted, game, client, now);
+        }
+        feed.plays(&wanted, game, client, false, false);
+        let on = on_screen(&mut feed, What::Rows, client).map(|s| s.0);
+        if n == 55 {
+            stood = on;
+        }
+        assert!(n < 55 || on == stood && on.is_some(), "step {n}, place {}: {on:?}, not {stood:?}", feed.at);
     }
 }
 

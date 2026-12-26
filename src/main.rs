@@ -124,7 +124,7 @@ fn main() {
         }
 
         // (at once where something the page shows is another, else every two seconds)
-        let what = format!("{} {:?} {} {} {:?} {} {} {:?}", feed.state.name(), feed.on_screen(), feed.others_on_screen(), feed.repeats, feed.moving(), feed.waiting, feed.over_rows, kept.wanted);
+        let what = format!("{} {:?} {} {} {} {:?} {} {} {:?}", feed.state.name(), feed.on_screen(), feed.others_on_screen(), feed.repeats, feed.was_shown, feed.moving(), feed.waiting, feed.over_rows, kept.wanted);
         if said.elapsed() >= Duration::from_secs(2) || (what != told && said.elapsed() >= Duration::from_millis(200)) {
             (said, told) = (Instant::now(), what);
             desk.put(Paper::Status(status(&feed, &kept.wanted, started, minute.share).to_string()));
@@ -454,6 +454,7 @@ fn status(feed: &Feed, wanted: &Wanted, started: i64, cost: Option<f64>) -> Valu
         "catches": catches,
         "others": others,
         "repeats": feed.repeats,
+        "was_shown": feed.was_shown,
         "moving": feed.moving().map(What::name),
         "waiting": feed.waiting,
         "cant_hide": feed.cant_hide,

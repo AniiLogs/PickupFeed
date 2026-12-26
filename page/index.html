@@ -192,7 +192,7 @@
     // `on`: which kinds are wanted
     const STATES = {
       "watching": (s, on) => {
-        if (now(s)) return [s.repeats ? `Showing ${now(s)}` : `Nothing covers the game's message (${now(s)}): not repeated`, "on"];
+        if (now(s)) return [s.repeats ? `Showing ${now(s)}` : s.was_shown ? `Shown for as long as you chose (${now(s)})` : `Nothing covers the game's message (${now(s)}): not repeated`, "on"];
         if (covered(s)) return ["Watching, but a window lies over the game's corner", "wait"];   // (why: below)
         const kinds = [on.rows && "pickups", on.catch && "catches", on.others && "messages"].filter(Boolean);
         if (!kinds.length) return STATES.off();
