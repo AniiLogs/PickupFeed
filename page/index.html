@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Pickup Feed</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <p class="now"><span class="dot" id="dot"></span><span id="state">Waiting for aLogs…</span></p>
+  <p class="warn" id="why" role="status"></p>
+
+  <section class="cols">
+    <div class="card">
+      <h2>What it shows, and where</h2>
+      <p>Press <b>Move it</b> and a sample comes up over the game. Drag it anywhere you like, pull one of its corners to
+        make it larger or smaller, then right-click it.</p>
+      <div class="kind">
+        <label class="tick"><input type="checkbox" id="rows-on" checked> <b>What you pick up</b></label>
+        <p class="note">The game's small rows, like "Voxel Coin x4".</p>
+        <p class="buttons">
+          <button type="button" class="primary" id="move-rows" aria-label="Move what you pick up">Move it</button>
+          <button type="button" id="back-rows" aria-label="What you pick up: back to its first place">Back to its first place</button>
+        </p>
+        <label class="size">Size <input type="range" id="size-rows" min="50" max="200" step="1" value="100" aria-label="What you pick up: size in percent of the game's own"> <output id="says-rows" for="size-rows">100%</output></label>
+      </div>
+      <div class="kind">
+        <label class="tick"><input type="checkbox" id="catch-on" checked> <b>What you catch</b></label>
+        <p class="note">The card for a single catch and the list after a catch with a Tumbler, with their button hints: your
+          keys, or your controller's buttons with the ring that fills while you hold one.</p>
+        <p class="buttons">
+          <button type="button" class="primary" id="move-catch" aria-label="Move what you catch">Move it</button>
+          <button type="button" id="back-catch" aria-label="What you catch: back to its first place">Back to its first place</button>
+        </p>
+        <label class="size">Size <input type="range" id="size-catch" min="50" max="200" step="1" value="100" aria-label="What you catch: size in percent of the game's own"> <output id="says-catch" for="size-catch">100%</output></label>
+      </div>
+      <div class="kind">
+        <label class="tick"><input type="checkbox" id="others-on" checked> <b>The game's other messages</b></label>
+        <p class="note">A friend coming online, invitations (to a team, a friend's world or a battle), something you can use right
+          away (the card with a Use button), research progress, an Aniimo that can evolve or suits better here, a gift from
+          a friend, something new for your home collection, and a screenshot you just took: with their button hints.</p>
+        <p class="buttons">
+          <button type="button" class="primary" id="move-others" aria-label="Move the game's other messages">Move it</button>
+          <button type="button" id="back-others" aria-label="The game's other messages: back to its first place">Back to its first place</button>
+        </p>
+        <label class="size">Size <input type="range" id="size-others" min="50" max="200" step="1" value="100" aria-label="The game's other messages: size in percent of the game's own"> <output id="says-others" for="size-others">100%</output></label>
+      </div>
+      <p class="buttons" id="done-line" hidden><button type="button" class="primary" id="done">Done</button></p>
+      <div class="kind">
+        <label class="tick"><input type="checkbox" id="always"> Show them when nothing covers them, too</label>
+        <p class="note">Off, they come up only while a map or another window of aLogs lies over the game's own message. Turn it on
+          if you would rather read them somewhere else all the time.</p>
+      </div>
+      <p class="note">In the game, hold Alt to get the cursor; while aLogs is in front you need no key. Leave the sample alone for a
+        minute and it goes, with its place kept.</p>
+      <p class="note" id="place"></p>
+    </div>
+
+    <div class="card">
+      <h2>What it does</h2>
+      <p>What you pick up, what you catch and messages like a friend coming online: the game tells you at the bottom left of
+        the screen. While a map of aLogs or its plug-ins lies over that message, Pickup Feed shows the same again beside
+        the map, or where you put it.</p>
+      <div class="sample" aria-hidden="true">
+        <span class="row" style="--q: var(--gold)"><i></i>Voxel Coin x4</span>
+        <span class="caught"><i></i><span>Emberpup<small>12</small></span></span>
+      </div>
+      <p>While nothing lies over it, the game's own message is enough, and nothing is repeated.</p>
+      <p class="note">The game's own message stays where it is. Pickup Feed repeats it as the game shows it, with the same
+        pictures, words and colours, for as long as it is there and covered.</p>
+    </div>
+
+    <div class="card">
+      <h2>Right now</h2>
+      <dl>
+        <dt>Program</dt><dd id="running">–</dd>
+        <dt>Game picture</dt><dd id="game">–</dd>
+        <dt>On the screen</dt><dd id="showing">–</dd>
+        <dt>Read so far</dt><dd id="shown">–</dd>
+        <dt>It uses</dt><dd id="cost">–</dd>
+        <dt>Version</dt><dd id="version">–</dd>
+      </dl>
+    </div>
+
+    <div class="card second">
+      <h2>When a map lies over that corner</h2>
+      <p><b>Windows 11:</b> nothing to do. aLogs sees the game alone, whatever lies over it.</p>
+      <p><b>Windows 10:</b> aLogs copies the screen, so what the game says under a map or another window can't be read.
+        Keep the corner free. Or turn on <b>Capture only the game window</b> (aLogs › General Settings › General):
+        Windows then draws a yellow border around the game all the while you play.</p>
+      <p class="note">Idyll Helper's map may stay over that corner, on Windows 10 too: from its version 0.5.20 on it keeps out of
+        that copy by itself while Pickup Feed runs. Move an older one elsewhere.</p>
+    </div>
+
+    <div class="card">
+      <h2>Good to know</h2>
+      <ul class="plain">
+        <li>Its switch is in aLogs' sidebar, beside its name. While it is on, it runs whenever the game is open.</li>
+        <li>It shows only while the game is the window in front. Clicks go through it to the game.</li>
+        <li>Only windows of aLogs and its plug-ins count as covering a message (a map, the DPS window), and only when at least a
+          fifth of it is under one. Other programs' windows don't.</li>
+        <li>aLogs' setting "Priority when your PC is busy" (General Settings › Performance) does not change it: its short
+          looks always run at Windows' normal priority, because at a lower one rows stayed up to 1.7 seconds too long.</li>
+        <li>Gold and rainbow rows come about half a second later: the game lights them up first.</li>
+        <li>Not repeated: an event of the day or a character calling you, in the same corner. Nor is what the game tells you
+          elsewhere: rewards on a full-screen panel, a line of text at the top.</li>
+        <li>The game's other messages were made from its own files, and none of them has been seen in play yet: tell us when one
+          looks wrong or does not come up.</li>
+        <li>New items and new Aniimo need no update: it copies what the game shows.</li>
+        <li>On Windows 10 it is left out of screenshots and recordings, unless Capture only the game window is on.</li>
+        <li>So far it has only been tried on Windows 10 and on 16:9 screens (such as 1920 × 1080). It is made for Windows 11
+          and other shapes too, but nobody has tried it there yet.</li>
+        <li>It is a fan-made tool, not made or approved by the makers of Aniimo. It only looks at aLogs' picture of the
+          game, and at where windows of aLogs and its plug-ins lie over it. It never touches the game's memory, files or
+          network, and never presses anything for you.</li>
+        <li>It is built to be light: on the PC it was tried on it used less than half a percent of one processor core while
+          there was nothing to show, and one to two percent while something stood there. "It uses" under "Right now" says
+          how much on yours. What it costs in frames has not been measured yet.</li>
+        <li>It sends nothing. On this PC it keeps the places and sizes you chose and a short log with nothing of what a message
+          says; and, with the tick in the next box, the pictures described there.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>If something is not repeated</h2>
+      <p>First read the line at the top of this page: it says what Pickup Feed is doing and, if something is in its way,
+        what to do.</p>
+      <label class="tick"><input type="checkbox" id="misses"> Keep pictures of what it could not read</label>
+      <p class="note">For finding out why. While this is on, it keeps a picture of the game's lower left corner each time
+        something there looked like a message and could not be read: the last 20, up to about 3 MB each at 4K. They stay
+        on this PC until you delete them, in</p>
+      <p class="path"><code><span>%LOCALAPPDATA%\</span><wbr><span>aLogs\</span><wbr><span>plugin-data\</span><wbr><span>pickup-feed\</span><wbr><span>misses</span></code></p>
+      <p class="note">They can show a friend's name, and on Windows 10 whatever lay over that corner, other programs'
+        windows too: look at them before you give them to anyone. It costs a little more while you play, so switch it off
+        again after. While it is off, it keeps no pictures.</p>
+    </div>
+  </section>
+
+  <script src="alogs.js"></script>
+  <script>
+    "use strict";
+    const $ = (id) => document.getElementById(id);
+    const some = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+    // so many rows, catches and messages in words ("2 rows, 1 catch"); "" for none
+    const counted = (rows, catches, others) => [rows ? some(rows, "row", "rows") : "", catches ? some(catches, "catch", "catches") : "", others ? some(others, "message", "messages") : ""].filter(Boolean).join(", ");
+    const now = (s) => counted(s.rows, s.catches, s.others);
+    // a window lies over what the game says, and is in aLogs' picture instead of it (only where aLogs copies the screen)
+    const covered = (s) => s.over_rows && s.screen_copy;
+    // what the program says it is doing, in the player's words: [the line, the dot, why, where that needs saying].
+    // `on`: which kinds are wanted
+    const STATES = {
+      "watching": (s, on) => {
+        if (now(s)) return [s.repeats ? `Showing ${now(s)}` : `Nothing covers the game's message (${now(s)}): not repeated`, "on"];
+        if (covered(s)) return ["Watching, but a window lies over the game's corner", "wait"];   // (why: below)
+        const kinds = [on.rows && "pickups", on.catch && "catches", on.others && "messages"].filter(Boolean);
+        if (!kinds.length) return STATES.off();
+        return [`Watching the game for ${kinds.join(", ").replace(/, ([^,]*)$/, " and $1")}`, "on"];
+      },
+      "off": () => ["It shows nothing: tick what you want to see below", "wait"],
+      "moving": (s) => [s.waiting ? "Move it: go to the game, the sample comes up there" : "Move it: drag the sample over the game, pull a corner to resize it, right-click it when done", "wait"],
+      // (what a player reads here most: with this page before them, the game is not in front)
+      "not-in-front": (s, on) => !on.rows && !on.catch && !on.others ? STATES.off() : s.cant_hide && s.screen_copy ? STATES["cant-hide"]()
+        : covered(s) ? ["A window lies over the game's corner", "wait"] : ["Ready: it goes on once you are back in the game", "on"],
+      "waiting": () => ["Waiting while aLogs reads a result or menu screen", "wait"],
+      "no-picture": (s, on) => !on.rows && !on.catch && !on.others ? STATES.off() : ["Waiting for aLogs' picture of the game", "wait", "Go to the game: the picture comes within a few seconds. If it doesn't, see that the whole game window is on the screen, or restart aLogs."],
+      "no-window": (s) => ["It can't show anything right now", "", `It tries again every few seconds. If this stays, restart the PC or update the graphics driver.${s.why ? ` Windows said: ${s.why}` : ""}`],
+      "cant-hide": () => ["Not showing: it needs one setting of aLogs", "", "Turn on Capture only the game window (aLogs › General Settings › General). Windows then draws a yellow border around the game all the while you play. Without it, the feed would be in aLogs' picture of the game on this PC, and be read as the game's own message."],
+      "too-large": () => ["The game's window is too large", "", "Your aLogs takes no picture of a game window larger than 3840 × 2160, so there is nothing to read. See if there is an update of aLogs, or play in a window of that size or smaller."],
+    };
+
+    function show(state) {
+      const s = state.status;
+      const kept = state.settings || {};
+      const on = { rows: kept.rows !== false, catch: kept.catch !== false, others: kept.others !== false };
+      const [line, dot, why] = s ? (STATES[s.state] || (() => ["Running", "wait"]))(s, on)
+        : state.running ? ["Starting…", "wait"] : ["Not running: it starts when the game is open and its switch is on", ""];
+      $("state").textContent = line;
+      $("dot").className = `dot ${dot}`.trim();
+      // why it cannot show, or what went wrong with the last button (until a button works again)
+      $("why").textContent = failed || why ? failed || why
+        : s && s.cant_hide && s.screen_copy ? STATES["cant-hide"]()[2]
+        : s && covered(s) ? "A window of aLogs or one of its plug-ins (a map, the DPS window) lies over the corner where the game tells you, and aLogs' copy of the screen shows that window instead. Move that window away: moving what Pickup Feed shows doesn't help. What else you can do is under \"When a map lies over that corner\"."
+        : "";
+      const moving = s ? s.moving || null : null;
+      const placed = (x, y) => typeof kept[x] === "number" && typeof kept[y] === "number";
+      const kinds = [["rows", "x", "y"], ["catch", "catch_x", "catch_y"], ["others", "others_x", "others_y"]];
+      for (const [kind, x, y] of kinds) {
+        $(`${kind}-on`).checked = on[kind];
+        $(`move-${kind}`).textContent = moving === kind ? "Moving…" : "Move it";
+        $(`move-${kind}`).disabled = !s || s.state === "no-window" || !!moving || !on[kind];
+        $(`back-${kind}`).disabled = !s || !!moving || !placed(x, y);
+        // (not while the player's hand is on it, nor before what it was set to is in the settings)
+        const size = kept[SIZES[kind]];
+        if (Date.now() - (slid[kind] || 0) > 2500) $(`size-${kind}`).value = typeof size === "number" ? size : 100;
+        $(`says-${kind}`).textContent = `${$(`size-${kind}`).value}%`;
+        $(`size-${kind}`).disabled = !on[kind];
+      }
+      $("done-line").hidden = !moving;
+      const moved = kinds.filter(([, x, y]) => placed(x, y)).length;
+      $("place").textContent = moved === kinds.length ? "They stand where you put them, whatever the size of the game's window."
+        : moved ? "What you moved stays where you put it, whatever the size of the game's window. The rest stands to the right of the map that covers the game's message."
+        : "Until you move them, they stand to the right of the map that covers the game's message.";
+      $("misses").checked = kept.keep_misses === true;
+      $("always").checked = kept.always === true;
+      $("cost").textContent = s && typeof s.cost === "number" ? `${(s.cost * 100).toFixed(1)}% of one processor core (the last minute in the game)` : "–";
+      $("running").textContent = s ? "running" : state.running ? "starting…" : "not running";
+      $("game").textContent = s && s.game ? `${s.game.width} × ${s.game.height}${s.screen_copy ? " (a copy of the screen)" : ""}` : "–";
+      $("showing").textContent = s ? s.repeats && now(s) || "nothing" : "–";
+      $("shown").textContent = s ? counted(s.shown, s.caught, s.told) || "nothing yet" : "–";
+      $("version").textContent = state.version || "–";
+    }
+
+    // what the settings call the size of each; when each slider was last touched, and what waits to be kept
+    const SIZES = { rows: "size", catch: "catch_size", others: "others_size" };
+    const slid = {}, waits = {};
+
+    let asking = false;
+    async function refresh() {
+      if (asking) return;
+      asking = true;
+      try {
+        show(await alogs.state());
+      } catch (e) {
+        $("state").textContent = "Waiting for aLogs…";
+        $("dot").className = "dot";
+      }
+      asking = false;
+    }
+    let failed = "";
+    async function send(command, more) {
+      try { await alogs.command(command, more); failed = ""; } catch (e) { failed = `That didn't work: ${String(e.message || e)}`; }
+      setTimeout(refresh, 400);
+      setTimeout(refresh, 1300);
+    }
+    async function keep(changes) {
+      try { await alogs.save(changes); failed = ""; } catch (err) { failed = `That didn't work: ${String(err.message || err)}`; }
+      setTimeout(refresh, 400);
+    }
+    for (const kind of ["rows", "catch", "others"]) {
+      $(`move-${kind}`).addEventListener("click", () => send("move", { what: kind }));
+      $(`back-${kind}`).addEventListener("click", () => send("move-back", { what: kind }));
+      $(`${kind}-on`).addEventListener("change", (e) => keep({ [kind]: e.target.checked }));
+      // (what is on the screen follows while the slider is still being dragged, a few times a second)
+      $(`size-${kind}`).addEventListener("input", (e) => {
+        slid[kind] = Date.now();
+        $(`says-${kind}`).textContent = `${e.target.value}%`;
+        waits[kind] ??= setTimeout(() => { waits[kind] = null; slid[kind] = Date.now(); keep({ [SIZES[kind]]: Number(e.target.value) }); }, 150);
+      });
+    }
+    $("done").addEventListener("click", () => send("move-done"));
+    $("misses").addEventListener("change", (e) => keep({ keep_misses: e.target.checked }));
+    $("always").addEventListener("change", (e) => keep({ always: e.target.checked }));
+
+    // ask for the state every second or so while the page is open
+    refresh();
+    setInterval(refresh, 1000);
+  </script>
+</body>
+</html>
