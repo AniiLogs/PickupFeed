@@ -13,6 +13,9 @@ use std::collections::VecDeque;
 #[path = "steady.rs"]
 mod steady;
 
+#[path = "motion.rs"]
+pub mod motion;
+
 /// The game's steps are worked out this often (ms).
 const STEP: u64 = 4;
 
@@ -622,7 +625,7 @@ fn plays_at(size: (i32, i32), pickups: &[Pickup], push: &dyn Fn(u64) -> f64, gap
     all
 }
 
-const BOTH: Wanted = Wanted { rows: true, catch: true, others: true, always: true, rows_at: None, catch_at: None, others_at: None, sizes: [100; 3] };
+const BOTH: Wanted = Wanted { rows: true, catch: true, others: true, always: true, rows_at: None, catch_at: None, others_at: None, sizes: [100; 3], motion: Motion::UNSET };
 const NONE: &dyn Fn(u64) -> f64 = &|_| 0.0;
 const NO_CARDS: Cards = Cards { push: NONE, two: 1, jump: false };
 

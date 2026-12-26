@@ -24,6 +24,12 @@ when done. Until you move them, they
 stand to the right of the map that covers the game's own, along its top: beside Idyll Helper's map as that starts, that is
 the same place in the game's own measures on every screen.
 
+**How it comes, stays and goes** is one choice for all three. They slide in from the nearest edge, the left, the right, the
+top or the bottom, fade in or pop up at once, and go in any of these ways as well. A slide is as long as the message itself is
+wide or high, and it fades on the way. The animation takes 0.1 to 1.5 seconds. They stay as long as the game shows its own, or
+1 to 15 seconds, whether the game's is still there or not. **Show me** plays it with samples. Left alone, they come up in
+place and go as the game's own do.
+
 **On Windows 10**, aLogs sees the game by copying the screen, so what the game says under a map or another window can't
 be read, unless that window stays out of screen captures. Idyll Helper's map, which starts out right over that corner,
 does so by itself from its version 0.5.20 on while Pickup Feed runs. With anything else there, keep the corner free or
@@ -152,6 +158,17 @@ row's dark strip with no bar at it, or what looked like a notice of a catch and 
 last twenty, up to about 3 MB each at 4K. They stay on your PC until you delete them. On Windows 10 they show whatever
 lay over that corner of the screen, other programs' windows too: look at them before you give them to anyone.
 
+## What stays longer than the game's own
+
+- Up to five rows, three catches and three messages stand at once. When a newer one needs the room, the oldest goes, in
+  the way that was chosen but within a quarter of a second, and the others move up evenly.
+- One that went before the game's own does not come back while that still stands. Where the game counts a row up in
+  place ("x4", then "x5"), the copy shows the new count and its time begins again.
+- Button hints go as soon as the game no longer takes the button; the rest stays its time.
+- When the map is moved away while the game's own still stands, that one is not repeated any more. What the game no longer
+  shows stays to the end of its time.
+- All of it goes when the game is not in front any more.
+
 ## What it costs
 
 It is built to be cheap, because it runs while you play:
@@ -195,7 +212,8 @@ Ctrl+C; there is a picture only while aLogs runs with the game). To try it in aL
 | `src/cards.rs` | The same for the game's notices of a catch. |
 | `src/hints.rs` | The same for the button hints under a notice, with the ring of a held button. |
 | `src/feed.rs` | The feed at work: when it looks, what it shows, moving it. |
-| `src/play.rs`, `src/play_catch.rs` | Tests: whole pickups and catches played through, with a made-up game and a made-up aLogs. |
+| `src/stage.rs` | How what is shown comes, stays and goes, once the player has chosen that. |
+| `src/play.rs`, `src/play_catch.rs`, `src/motion.rs` | Tests: whole pickups and catches played through, with a made-up game and a made-up aLogs. |
 | `src/window.rs` | The see-through window, drawn by the graphics card. |
 | `src/words.rs` | The words on the samples. |
 | `page/` | Its page in aLogs. |

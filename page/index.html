@@ -56,6 +56,48 @@
     </div>
 
     <div class="card">
+      <h2>How it comes, stays and goes</h2>
+      <p>One choice for all three: what you pick up, what you catch and the game's other messages.</p>
+      <label class="pick" for="comes">How it comes in
+        <select id="comes">
+          <option value="">Standard: a quick fade, in place</option>
+          <option value="edge">Slides in from the nearest edge</option>
+          <option value="left">Slides in from the left</option>
+          <option value="right">Slides in from the right</option>
+          <option value="top">Slides in from the top</option>
+          <option value="bottom">Slides in from the bottom</option>
+          <option value="fade">Fades in</option>
+          <option value="pop">Pops up at once</option>
+        </select>
+      </label>
+      <label class="pick" for="goes">How it goes
+        <select id="goes">
+          <option value="">Standard: as the game's own goes</option>
+          <option value="edge">Slides out to the nearest edge</option>
+          <option value="left">Slides out to the left</option>
+          <option value="right">Slides out to the right</option>
+          <option value="top">Slides out to the top</option>
+          <option value="bottom">Slides out to the bottom</option>
+          <option value="fade">Fades out</option>
+          <option value="pop">Disappears at once</option>
+        </select>
+      </label>
+      <label class="pick" for="moves">How long the animation takes
+        <input type="range" id="moves" min="0.1" max="1.5" step="0.05" value="0.25"> <output id="says-moves" for="moves">Standard</output>
+      </label>
+      <label class="pick" for="stays">How long it stays
+        <input type="range" id="stays" min="0" max="29" step="1" value="0"> <output id="says-stays" for="stays">As long as the game shows it</output>
+      </label>
+      <p class="buttons">
+        <button type="button" class="primary" id="show">Show me</button>
+        <button type="button" id="standard">Back to standard</button>
+      </p>
+      <p class="note">Show me plays it over the game with samples, each at its place, so you don't have to pick anything up first.</p>
+      <p class="note">What stays longer than the game's own makes room when newer ones need it: up to five rows, three catches and
+        three messages stand at once, and the oldest goes first. Button hints go as soon as the game no longer takes the button.</p>
+    </div>
+
+    <div class="card">
       <h2>What it does</h2>
       <p>What you pick up, what you catch and messages like a friend coming online: the game tells you at the bottom left of
         the screen. While a map of aLogs or its plug-ins lies over that message, Pickup Feed shows the same again beside
@@ -66,7 +108,8 @@
       </div>
       <p>While nothing lies over it, the game's own message is enough, and nothing is repeated.</p>
       <p class="note">The game's own message stays where it is. Pickup Feed repeats it as the game shows it, with the same
-        pictures, words and colours, for as long as it is there and covered.</p>
+        pictures, words and colours, for as long as it is there and covered, or as long as you choose under "How it comes,
+        stays and goes".</p>
     </div>
 
     <div class="card">
@@ -157,6 +200,7 @@
       },
       "off": () => ["It shows nothing: tick what you want to see below", "wait"],
       "moving": (s) => [s.waiting ? "Move it: go to the game, the sample comes up there" : "Move it: drag the sample over the game, pull a corner to resize it, right-click it when done", "wait"],
+      "trying": (s) => [s.waiting ? "Show me: go to the game, the samples come up there" : "Show me: this is how it comes, stays and goes", "wait"],
       // (what a player reads here most: with this page before them, the game is not in front)
       "not-in-front": (s, on) => !on.rows && !on.catch && !on.others ? STATES.off() : s.cant_hide && s.screen_copy ? STATES["cant-hide"]()
         : covered(s) ? ["A window lies over the game's corner", "wait"] : ["Ready: it goes on once you are back in the game", "on"],
@@ -195,6 +239,8 @@
         $(`size-${kind}`).disabled = !on[kind];
       }
       $("done-line").hidden = !moving;
+      motion(kept);
+      $("show").disabled = !s || s.state === "no-window" || !!moving || !(on.rows || on.catch || on.others);
       const moved = kinds.filter(([, x, y]) => placed(x, y)).length;
       $("place").textContent = moved === kinds.length ? "They stand where you put them, whatever the size of the game's window."
         : moved ? "What you moved stays where you put it, whatever the size of the game's window. The rest stands to the right of the map that covers the game's message."
@@ -212,6 +258,36 @@
     // what the settings call the size of each; when each slider was last touched, and what waits to be kept
     const SIZES = { rows: "size", catch: "catch_size", others: "others_size" };
     const slid = {}, waits = {};
+
+    // how it comes, stays and goes, as the settings have it (nothing: standard). The first place of the slider for how long
+    // it stays is "as long as the game shows it", then from 1 to 15 seconds in halves
+    const chosen = (id) => { const way = $(id).value; return way === "" ? null : way; };
+    const seconds = () => Number($("stays").value) ? 0.5 + Number($("stays").value) / 2 : null;
+    const free = (id) => Date.now() - (slid[id] || 0) > 2500;
+    let takes = null;   // (how long the animation takes, once that is chosen)
+    function motion(kept) {
+      for (const id of ["comes", "goes"]) {
+        const known = [...$(id).options].some((o) => o.value === kept[id]);
+        if (free(id)) $(id).value = known ? kept[id] : "";
+      }
+      const some = (v) => typeof v === "number" && v > 0;
+      if (free("moves")) {
+        takes = some(kept.moves) ? kept.moves : null;
+        $("moves").value = takes ?? 0.25;
+      }
+      if (free("stays")) $("stays").value = some(kept.stays) ? Math.round((kept.stays - 0.5) * 2) : 0;
+      told();
+    }
+    function told() {
+      // (nothing to take any time where both are at once)
+      const none = chosen("comes") === "pop" && chosen("goes") === "pop";
+      $("moves").disabled = none;
+      const say = (id, text) => { $(`says-${id}`).textContent = text; $(id).setAttribute("aria-valuetext", text); };
+      say("moves", none ? "None: it comes and goes at once" : takes ? `${takes.toFixed(2).replace(/0$/, "")} seconds` : "Standard");
+      const stays = seconds();
+      say("stays", stays ? some(stays, "second", "seconds") : "As long as the game shows it");
+      $("standard").disabled = !chosen("comes") && !chosen("goes") && !takes && !stays;
+    }
 
     let asking = false;
     async function refresh() {
@@ -246,6 +322,24 @@
         waits[kind] ??= setTimeout(() => { waits[kind] = null; slid[kind] = Date.now(); keep({ [SIZES[kind]]: Number(e.target.value) }); }, 150);
       });
     }
+    for (const id of ["comes", "goes"]) {
+      $(id).addEventListener("change", () => { slid[id] = Date.now(); told(); keep({ [id]: chosen(id) }); });
+    }
+    for (const [id, value] of [["moves", () => takes], ["stays", seconds]]) {
+      $(id).addEventListener("input", (e) => {
+        slid[id] = Date.now();
+        if (id === "moves") takes = Number(e.target.value);
+        told();
+        waits[id] ??= setTimeout(() => { waits[id] = null; slid[id] = Date.now(); keep({ [id]: value() }); }, 150);
+      });
+    }
+    $("show").addEventListener("click", () => send("show"));
+    $("standard").addEventListener("click", () => {
+      for (const id of ["comes", "goes", "moves", "stays"]) slid[id] = 0;
+      motion({});
+      for (const id of ["comes", "goes", "moves", "stays"]) slid[id] = Date.now();
+      keep({ comes: null, goes: null, moves: null, stays: null });
+    });
     $("done").addEventListener("click", () => send("move-done"));
     $("misses").addEventListener("change", (e) => keep({ keep_misses: e.target.checked }));
     $("always").addEventListener("change", (e) => keep({ always: e.target.checked }));

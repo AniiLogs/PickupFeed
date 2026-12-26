@@ -6,6 +6,7 @@
 use crate::rows::{Drawing, Place, resized};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Left, top, right, foot.
 pub type Bounds = (f64, f64, f64, f64);
@@ -36,6 +37,12 @@ impl Goes {
         let whole = |v: f64| (v + 1e-6).round() as i32;
         (whole(self.to.0 - p.left + moved.0 * self.by), whole(self.to.1 - p.top + moved.1 * self.by))
     }
+}
+
+/// Another number for something the game says: it keeps it from when it is first seen until it is gone (stage.rs goes by it).
+pub fn another() -> u32 {
+    static LAST: AtomicU32 = AtomicU32::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed)
 }
 
 /// What holds all of these boxes, each as far as it is there (0 to 1). One that comes or goes makes it larger or smaller bit by
@@ -176,6 +183,19 @@ impl<'a> Canvas<'a> {
         if up {
             y0 = self.pieces.iter().map(|q| q.at.1).fold(y0, i32::min);
         }
+        self.laid((x0, y0, x1, y1))
+    }
+
+    /// All of them laid into a drawing that is only as large as what is there, as far as that is within these bounds of the
+    /// game's picture (left, top, right, foot).
+    pub fn within(self, all: (i32, i32, i32, i32)) -> Option<Drawing> {
+        let end = |of: fn(&Piece) -> i32| self.pieces.iter().map(of);
+        let (x0, y0) = (end(|q| q.at.0).min()?.max(all.0), end(|q| q.at.1).min()?.max(all.1));
+        let (x1, y1) = (end(|q| q.at.0 + q.size.0 as i32).max()?.min(all.2), end(|q| q.at.1 + q.size.1 as i32).max()?.min(all.3));
+        self.laid((x0, y0, x1, y1))
+    }
+
+    fn laid(self, (x0, y0, x1, y1): (i32, i32, i32, i32)) -> Option<Drawing> {
         if x1 <= x0 || y1 <= y0 {
             return None;
         }

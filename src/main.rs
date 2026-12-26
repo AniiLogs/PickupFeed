@@ -27,12 +27,14 @@ mod hints;
 mod looks;
 mod notices;
 mod rows;
+mod stage;
 mod window;
 mod words;
 
 use feed::{Feed, Moved, State, Wanted, What};
 use rows::Place;
 use serde_json::{Map, Value, json};
+use stage::{Motion, Way};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -88,6 +90,7 @@ fn main() {
                         feed.end_move(false);
                         kept.place(&desk, what_of(&cmd), None);
                     }
+                    "show" => feed.begin_try(),
                     _ => {} // (an unknown command: a newer page may ask more than this program knows)
                 },
                 Ok(News::Settings(puts, values)) => kept.read(puts, values),
@@ -587,7 +590,9 @@ fn what_of(cmd: &Value) -> What {
 /// down, of the feed's corner), the notice of a catch (`catch_x`, `catch_y`) and the game's other messages (`others_x`,
 /// `others_y`), how large each is shown (`size`, `catch_size`, `others_size`: percent of the game's own, 100 where nothing is
 /// said), whether each is wanted (`rows`, `catch`, `others`: true where nothing is said), also while nothing lies on the
-/// game's own (`always`: false where nothing is said). Its page writes it through aLogs too; this program writes it when the
+/// game's own (`always`: false where nothing is said); and, for all of them, how they come (`comes`), how they go (`goes`:
+/// `Way::name`), how long that takes (`moves`, seconds) and how long they stay in between (`stays`, seconds), each as the
+/// game's own do where nothing is said. Its page writes it through aLogs too; this program writes it when the
 /// player has moved something on the screen, or made it larger or smaller there.
 struct Settings {
     path: PathBuf,
@@ -707,7 +712,14 @@ fn wanted_of(values: &Map<String, Value>) -> Wanted {
     };
     let always = values.get("always").and_then(Value::as_bool).unwrap_or(false);
     let sizes = What::ALL.map(|what| share(Settings::size_key(what)).map_or(100, |v| (v.round() as u32).clamp(*feed::SIZES.start(), *feed::SIZES.end())));
-    Wanted { rows: on("rows"), catch: on("catch"), others: on("others"), always, rows_at: at(What::Rows), catch_at: at(What::Catch), others_at: at(What::Others), sizes }
+    Wanted { rows: on("rows"), catch: on("catch"), others: on("others"), always, rows_at: at(What::Rows), catch_at: at(What::Catch), others_at: at(What::Others), sizes, motion: motion_of(values) }
+}
+
+/// How what is shown comes, stays and goes. (What is not among the ways, or no number, is as if nothing had been said.)
+fn motion_of(values: &Map<String, Value>) -> Motion {
+    let way = |k: &str| values.get(k).and_then(Value::as_str).and_then(|name| Way::ALL.into_iter().find(|w| w.name() == name));
+    let long = |k: &str, within: &std::ops::RangeInclusive<f64>| values.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).map(|v| v.clamp(*within.start(), *within.end()));
+    Motion { comes: way("comes"), goes: way("goes"), moves: long("moves", &stage::MOVES), stays: long("stays", &stage::STAYS) }
 }
 
 /// How large one of them is shown, among the settings (100, as large as the game's own: nothing is said).
@@ -799,6 +811,31 @@ mod tests {
         }
     }
 
+    /// How things come, stay and go, as the page writes it: every way by its name, and what is no way and no number (or null:
+    /// back to standard) as if nothing had been said.
+    #[test]
+    fn how_they_come_stay_and_go() {
+        let of = |v: Value| wanted_of(v.as_object().unwrap()).motion;
+        assert_eq!(of(json!({})), Motion::UNSET);
+        assert_eq!(of(json!({ "comes": null, "goes": null, "moves": null, "stays": null })), Motion::UNSET);
+        assert_eq!(of(json!({ "comes": "sideways", "goes": 3, "moves": "slow", "stays": 0 })), Motion::UNSET);
+        for way in Way::ALL {
+            assert_eq!(of(json!({ "comes": way.name() })), Motion { comes: Some(way), ..Motion::UNSET });
+            assert_eq!(of(json!({ "goes": way.name() })), Motion { goes: Some(way), ..Motion::UNSET });
+        }
+        assert_eq!(of(json!({ "moves": 0.35, "stays": 7.5 })), Motion { moves: Some(0.35), stays: Some(7.5), ..Motion::UNSET });
+        assert_eq!(of(json!({ "moves": 9, "stays": 900 })), Motion { moves: Some(1.5), stays: Some(15.0), ..Motion::UNSET });
+        assert_eq!(of(json!({ "moves": 0.01, "stays": 0.2 })), Motion { moves: Some(0.1), stays: Some(1.0), ..Motion::UNSET });
+        // (and the page offers just these)
+        let page = include_str!("../page/index.html");
+        for id in ["comes", "goes"] {
+            let list = page.split_once(&format!("<select id=\"{id}\">")).unwrap().1.split_once("</select>").unwrap().0;
+            let names: Vec<&str> = list.split("value=\"").skip(1).map(|v| v.split_once('"').unwrap().0).collect();
+            assert_eq!(names, [""].into_iter().chain(Way::ALL.map(Way::name)).collect::<Vec<_>>(), "{id}");
+        }
+        assert!(page.contains(r#"id="moves" min="0.1" max="1.5""#) && page.contains(r#"id="stays" min="0" max="29" step="1""#));
+    }
+
     /// The page asks the status only for what this program writes into it, gives only commands it takes, and calls
     /// each of the two kinds and its place what the settings call them.
     #[test]
@@ -812,7 +849,7 @@ mod tests {
             assert!(status.contains(&format!("\"{name}\":")), "the page asks for {name}, which is not in the status");
         }
         let given: Vec<&str> = page.split("send(\"").skip(1).filter_map(|t| t.split('"').next()).collect();
-        assert_eq!(given.len(), 3, "{given:?}");
+        assert_eq!(given.len(), 4, "{given:?}");
         for command in given {
             assert!(program.contains(&format!("\"{command}\" =>")), "the page gives {command}, which this program doesn't take");
         }
@@ -866,7 +903,7 @@ mod tests {
         let desk = Desk::new(&dir, settings);
         desk.put(Paper::Notes(3_723_000, vec!["one".into(), "two".into()]));
         kept.place(&desk, What::Rows, Some((0.25, 0.5)));
-        let there = Wanted { rows: true, catch: false, others: true, always: false, rows_at: Some((0.25, 0.5)), catch_at: None, others_at: None, sizes: [100; 3] };
+        let there = Wanted { rows: true, catch: false, others: true, always: false, rows_at: Some((0.25, 0.5)), catch_at: None, others_at: None, sizes: [100; 3], motion: Motion::UNSET };
         assert_eq!(kept.wanted, there);
         // (what the file was before that change is not taken any more)
         kept.read(0, Map::new());
@@ -904,10 +941,10 @@ mod tests {
         let _ = fs::create_dir_all(&dir);
         fs::write(dir.join("settings.json"), "\u{feff}{\"other\": 7}").unwrap();
         let mut s = Settings::load(&dir);
-        assert_eq!(s.wanted(), Wanted { rows: true, catch: true, others: true, always: false, rows_at: None, catch_at: None, others_at: None, sizes: [100; 3] });
+        assert_eq!(s.wanted(), Wanted { rows: true, catch: true, others: true, always: false, rows_at: None, catch_at: None, others_at: None, sizes: [100; 3], motion: Motion::UNSET });
         s.put_place(What::Rows, Some((0.123456, 0.5)));
         s.put_place(What::Catch, Some((0.7, 0.25)));
-        assert_eq!(s.wanted(), Wanted { rows: true, catch: true, others: true, always: false, rows_at: Some((0.1235, 0.5)), catch_at: Some((0.7, 0.25)), others_at: None, sizes: [100; 3] });
+        assert_eq!(s.wanted(), Wanted { rows: true, catch: true, others: true, always: false, rows_at: Some((0.1235, 0.5)), catch_at: Some((0.7, 0.25)), others_at: None, sizes: [100; 3], motion: Motion::UNSET });
         let again = Settings::load(&dir);
         assert_eq!((again.wanted(), again.values.get("other").and_then(Value::as_i64)), (s.wanted(), Some(7)));
         // (each goes back to its first place by itself)
@@ -916,7 +953,7 @@ mod tests {
         assert_eq!((again.wanted().rows_at, again.wanted().catch_at, again.values.get("other").and_then(Value::as_i64)), (None, Some((0.7, 0.25)), Some(7)));
         // (switched off on the page)
         fs::write(dir.join("settings.json"), r#"{"catch": false, "always": true, "other": 7}"#).unwrap();
-        assert_eq!(Settings::load(&dir).wanted(), Wanted { rows: true, catch: false, others: true, always: true, rows_at: None, catch_at: None, others_at: None, sizes: [100; 3] });
+        assert_eq!(Settings::load(&dir).wanted(), Wanted { rows: true, catch: false, others: true, always: true, rows_at: None, catch_at: None, others_at: None, sizes: [100; 3], motion: Motion::UNSET });
         // (how large: what the page or the wheel says, within what can be shown; back at 100 nothing is said)
         fs::write(dir.join("settings.json"), r#"{"size": 80, "catch_size": 900, "others_size": "large", "other": 7}"#).unwrap();
         let mut s = Settings::load(&dir);
