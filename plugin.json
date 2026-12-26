@@ -1,0 +1,25 @@
+{
+  "id": "pickup-feed",
+  "name": "Pickup Feed",
+  "version": "0.1.0",
+  "icon": null,
+  "page": "page/index.html",
+  "settings": null,
+  "needs": ["capture"],
+  "notices": {},
+  "min_alogs": "0.1.45",
+  "updates": "approved",
+  "exe": "pickup-feed.exe",
+  "args": [],
+  "runs": "game",
+  "default": true,
+  "opt_in": false,
+  "about": "Shows the game's pickup, catch and log-in messages again, where you can read them, while a map covers them.",
+  "features": [
+    "Repeats the game's own rows for what you pick up (\"Voxel Coin x4\"), its messages for what you catch, and its others: a friend coming online, an invitation, something to use right away, research",
+    "Only while a map or another window of aLogs covers them; always, if you prefer",
+    "Each in its own place and size: press Move it, drag the sample to where you want it, and pull a corner to resize it",
+    "On Windows 10, Idyll Helper 0.5.20 makes room for it by itself; for other windows turn on Capture only the game window in aLogs (a yellow border)",
+    "Reads aLogs' picture of the game and where aLogs' windows lie over it, nothing else of the game; sends nothing anywhere"
+  ]
+}
