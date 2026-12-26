@@ -563,6 +563,23 @@ fn the_samples_follow_the_page_and_the_map() {
     let most = (120..175).map(|n| (at(n).0 - at(n - 1).0).abs()).max().unwrap();
     assert!(most < (at(175).0 - at(110).0) / 3, "it leapt {most} pixels to the map");
     assert!(at(300).2 > at(299).2 * 14 / 10 && at(300).2 == at(330).2, "as large as it was: {:?}, {:?}", at(299), at(300));
+    // (and where the player has put them, where nothing but their size is another one)
+    let (mut feed, game, client, t0) = on_paper(SIZE);
+    let mut wanted = Wanted { motion, others_at: Some((0.5, 0.3)), rows_at: Some((0.5, 0.6)), catch_at: Some((0.1, 0.1)), ..BOTH };
+    feed.begin_try();
+    let mut seen = vec![];
+    for n in 0..120u64 {
+        let now = t0 + Duration::from_millis(16 * n);
+        feed.steps_at = Some(now);
+        if n == 100 {
+            wanted.sizes = [150; 3];
+        }
+        feed.tries(&wanted, game, client, now);
+        seen.push(What::ALL.map(|w| on_screen(&mut feed, w, client).map(|s| s.0.2)));
+    }
+    for (w, (was, is)) in seen[99].iter().zip(&seen[100]).enumerate() {
+        assert!(is.unwrap() > was.unwrap() * 14 / 10, "{w}: as large as it was: {was:?}, {is:?}");
+    }
 }
 
 /// The whole feed on paper, with what the game says read from its pictures: `each` sees it after every turn.
@@ -673,8 +690,8 @@ fn they_go_along_with_the_map() {
     let x = |t: u64| at.iter().rev().find(|a| a.0 <= t).unwrap().1;
     assert!((600.0..700.0).contains(&x(1500)) && x(2900) == x(1500), "beside the first: {}, {}", x(1500), x(2900));
     assert!((1000.0..1100.0).contains(&x(4500)), "beside the other: {}", x(4500));
-    let leap = at.windows(2).map(|w| (w[1].1 - w[0].1).abs() / (w[1].0 - w[0].0).max(1) as f64).fold(0.0, f64::max);
-    assert!(leap < 8.0, "{leap:.1} pixels in a millisecond");
+    let leap = at.windows(2).map(|w| (w[1].1 - w[0].1).abs()).fold(0.0, f64::max);
+    assert!(leap < 150.0, "{leap:.0} of 400 pixels at one step");
 }
 
 /// While the game says nothing, the list is looked for at the other places it may be at: what still stands there stays where it

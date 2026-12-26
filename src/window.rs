@@ -672,8 +672,7 @@ mod tests {
     }
 
     /// What is drawn stays where it is on the screen, whole, in every frame, while the sheet it lies on is another one again and
-    /// again; what a new sheet takes, and the graphics card's memory for it. (By hand: a coloured square near the top left corner
-    /// of the screen for a few seconds.)
+    /// again. (By hand: a coloured square near the top left corner of the screen for a few seconds.)
     #[test]
     #[ignore]
     fn sheets_by_hand() {
@@ -704,8 +703,16 @@ mod tests {
         }
         println!("{n} sheets in 4 s, {looks} looks at the screen: {off} of them found it elsewhere, or not whole");
         assert!(looks > 100 && off == 0);
-        win.hide();
-        // (and what they cost, off the screen)
+    }
+
+    /// What a new sheet takes, and the graphics card's memory for it. (By hand; nothing of it is on the screen.)
+    #[test]
+    #[ignore]
+    fn what_a_sheet_costs_by_hand() {
+        let mut win = Window::new();
+        assert_eq!(win.why_not(), None);
+        let (w, h) = (240usize, 120usize);
+        let rgba = [200u8, 40, 40, 255].repeat(w * h);
         for (cw, ch) in [(500, 300), (1100, 700), (2160, 1780), (3840, 2160)] {
             let mut took = vec![];
             for i in 0..40 {
