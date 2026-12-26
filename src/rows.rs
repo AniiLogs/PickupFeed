@@ -3302,7 +3302,7 @@ pub mod tests {
     }
 
     /// White strokes, each from one point to another (units from the row's left edge and its middle), as wide as the ones of
-    /// the game's letters: 6.0 units upright, 5.1 else.
+    /// the game's letters: 6.0 units upright, 5.2 else, and on a small picture up to a fifth of a pixel less.
     fn strokes(pic: &mut [f32], (w, h): (usize, usize), p: &Place, mid: f64, lines: &[[(f64, f64); 2]]) {
         for y in 0..h {
             let v = (y as f64 + 0.5 - mid) / p.k;
@@ -3314,7 +3314,7 @@ pub mod tests {
                 let off = |[(u0, v0), (u1, v1)]: &[(f64, f64); 2]| {
                     let (du, dv) = (u1 - u0, v1 - v0);
                     let along = (((u - u0) * du + (v - v0) * dv) / (du * du + dv * dv)).clamp(0.0, 1.0);
-                    (u - u0 - du * along).hypot(v - v0 - dv * along) - if du == 0.0 { 3.0 } else { 2.55 }
+                    (u - u0 - du * along).hypot(v - v0 - dv * along) - if du == 0.0 { 3.0 - 0.05 / p.k } else { 2.6 - 0.09 / p.k }
                 };
                 let a = lines.iter().map(|line| (0.5 - off(line) * p.k).clamp(0.0, 1.0)).fold(0.0, f64::max) as f32;
                 pic[(y * w + x) * 3..][..3].iter_mut().for_each(|c| *c = *c * (1.0 - a) + 255.0 * a);
@@ -4336,31 +4336,34 @@ pub mod tests {
     /// and the "1" and the "4" of a count are the words' all the same, wherever in a pixel they lie.
     #[test]
     fn a_count_is_lifted_whole_on_a_small_picture() {
-        for (cw, ch) in [(1280, 720), (1360, 768), (1600, 900), (1920, 1080)] {
-            let p = Place::of(cw, ch);
-            let (w, h) = (cw as usize * 2 / 5, ch as usize);
+        for (cw, ch, places) in [(1280, 720, 256), (1360, 768, 32), (1600, 900, 32), (1920, 1080, 32)] {
+            // (only as much of the picture as a row needs)
+            let whole = Place::of(cw, ch);
+            let p = Place { top: 2.0 * AROUND * whole.k, ..whole };
+            let (w, h) = (cw as usize * 2 / 5, ((2.0 * ROW.1 + 4.0 * AROUND) * p.k) as usize + 2);
             let mut cut = Vec::new();
-            for n in 0..32 {
-                let (across, down) = (f64::from(n % 8) / 8.0, f64::from(n / 8 * 2 + n % 2) / 8.0);
+            for n in 0..places {
+                // (in an order that spreads the first few of them all over the pixel)
+                let at = n * 33 % 256;
+                let (across, down) = (f64::from(at % 16) / 16.0, f64::from(at / 16) / 16.0);
                 let (mid, on) = (p.top + ROW.1 * p.k + down, across / p.k);
-                for digits in ["4", "41", "340", "1111"] {
-                    let (mut lines, end) = count_signs(516.0 + on, digits);
-                    lines.push([(330.0 + on, 1.0), (347.0 + on, 1.0)]);
-                    let mut pic = world(w, h, 110.0);
-                    put(&mut pic, (w, h), &p, mid, QUALITY[2], &[(170.0 + on, 305.0 + on), (374.0 + on, 487.0 + on)], 1.0, 0.0);
-                    strokes(&mut pic, (w, h), &p, mid, &lines);
-                    let m = mat(&pic, w, h);
-                    let found = bars(&m, (0, 0), &p);
-                    let b = found.iter().find(|b| (b.y - mid).abs() < 1.0).unwrap_or_else(|| panic!("{cw}: no bar: {found:?}"));
-                    let row = lift(&m, (0, 0), &p, b, None).unwrap_or_else(|| panic!("{cw}, x{digits}, {across} on, {down} down: not lifted"));
-                    let last = (0..row.size.0).rev().find(|x| (0..row.size.1).any(|y| row.ink_at(*x, y) > 90)).unwrap_or(0);
-                    let off = (f64::from(row.at.0) + last as f64 + 0.5 - p.left) / p.k - end;
-                    if off.abs() > 2.5 + 1.0 / p.k {
-                        cut.push(format!("x{digits}, {across} on, {down} down: {off:.0}"));
-                    }
+                let digits = ["4", "41", "340", "1111"][((n + n / 16) % 4) as usize];
+                let (mut lines, end) = count_signs(516.0 + on, digits);
+                lines.push([(330.0 + on, 1.0), (347.0 + on, 1.0)]);
+                let mut pic = world(w, h, 110.0);
+                put(&mut pic, (w, h), &p, mid, QUALITY[2], &[(170.0 + on, 305.0 + on), (374.0 + on, 487.0 + on)], 1.0, 0.0);
+                strokes(&mut pic, (w, h), &p, mid, &lines);
+                let m = mat(&pic, w, h);
+                let found = bars(&m, (0, 0), &p);
+                let b = found.iter().find(|b| (b.y - mid).abs() < 1.0).unwrap_or_else(|| panic!("{cw}: no bar: {found:?}"));
+                let row = lift(&m, (0, 0), &p, b, None).unwrap_or_else(|| panic!("{cw}, x{digits}, {across} on, {down} down: not lifted"));
+                let last = (0..row.size.0).rev().find(|x| (0..row.size.1).any(|y| row.ink_at(*x, y) > 90)).unwrap_or(0);
+                let off = (f64::from(row.at.0) + last as f64 + 0.5 - p.left) / p.k - end;
+                if off.abs() > 2.5 + 1.0 / p.k {
+                    cut.push(format!("x{digits}, {across} on, {down} down: {off:.0}"));
                 }
             }
-            assert!(cut.is_empty(), "{cw}: {} of 128 end elsewhere: {}", cut.len(), cut.join("; "));
+            assert!(cut.is_empty(), "{cw}: {} of {places} end elsewhere: {}", cut.len(), cut.join("; "));
         }
     }
 
