@@ -9,14 +9,15 @@
 //! stands, and one that says something new (another count) does.
 
 use crate::canvas::{Bounds, Canvas, Goes, Pixels, Sized, holds, roomed};
-use crate::feed::What;
+use crate::feed::{What, held_on};
 use crate::hints::Hints;
 use crate::rows::{self, Drawing, Lifted, Made, Place, Rect};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// How one comes, or goes: slides by its own width or height from (to) that side and fades on the way (`Edge`: the side of
-/// the game's picture that it stands nearest to), fades where it stands, or is there (gone) at once.
+/// How one comes, or goes: slides in from (out to) that side and fades on the way (`Edge`: the side of the game's picture that
+/// it stands nearest to), fades where it stands, or is there (gone) at once. (All of this as aLogs' own notices do it, its
+/// crates/alogs-meter/src/notice_motion.rs: how far they slide, which edge is the nearest, how they fade.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Way {
     Edge,
@@ -58,6 +59,9 @@ pub struct Motion {
 /// How long the player may have it take, and have them stay (seconds).
 pub const MOVES: std::ops::RangeInclusive<f64> = 0.1..=1.5;
 pub const STAYS: std::ops::RangeInclusive<f64> = 1.0..=15.0;
+/// A slide goes on until nothing of it is on the game's picture any more, but at most as far as it is wide itself, and this
+/// much more (units: aLogs' 18 pixels at 1920 x 1080), sideways and up and down alike.
+const MARGIN: f64 = 45.0;
 /// How long it takes where only something else was set: the game's own quarter of a second.
 const MOVES_ELSE: f64 = 0.25;
 /// One that has to make room, or that the map no longer covers, is gone within this (seconds).
@@ -108,11 +112,11 @@ pub struct Told {
     pub hints: Option<Rc<Hints>>,
     pub hint: f32,
     pub ring: f64,
-    /// Its own corner on the game's picture; from there on (pixels there): what of it has to be on the screen, how wide and
-    /// how high it is itself, and how far down the next one stands under it.
+    /// Its own corner on the game's picture; from there on (pixels there): what of it has to be on the screen, how wide it is
+    /// itself, and how far down the next one stands under it.
     pub from: (f64, f64),
     pub seen: Bounds,
-    pub own: (f64, f64),
+    pub wide: f64,
     pub next: f64,
 }
 
@@ -195,13 +199,13 @@ impl One {
             // (fast at first, then slowly the last of it)
             Phase::Comes => {
                 let left = (1.0 - on).powi(3);
-                ((x * left, y * left), strong + (1.0 - strong) * (1.0 - (1.0 - on).powi(2)))
+                ((x * left, y * left), strong + (1.0 - strong) * (1.0 - left))
             }
             Phase::Stands(_) => ((0.0, 0.0), 1.0),
             // (and the other way round)
             Phase::Goes(_) => {
                 let far = on.powi(3);
-                ((x + self.to.0 * far, y + self.to.1 * far), strong * (1.0 - on.powi(2)))
+                ((x + self.to.0 * far, y + self.to.1 * far), strong * (1.0 - far))
             }
             Phase::Closes => ((0.0, 0.0), 0.0),
         }
@@ -232,10 +236,17 @@ pub struct Stage {
     /// What only one look has seen so far, and since when.
     unsure: Vec<(u32, Instant)>,
     /// The place of the game's list that the copies are told from; how far under its top the first one stands; and which
-    /// side they are nearest to. All of that from when the first one comes until the last has gone.
+    /// side that one is nearest to: they all come from there and go there, also those under it that may be nearer to another.
+    /// All of that from when the first one comes until the last has gone.
     p: Place,
     first: f64,
     pub nearest: Way,
+    /// Where their corner stands on the game's picture, whether that is certain yet (`stands_at`), how large they are shown,
+    /// and the size of the picture.
+    at: (f64, f64),
+    placed: bool,
+    by: f64,
+    size: (i32, i32),
     /// When the first one came; how far right they have needed room so far; and how far from their own place they stand, so
     /// that they don't lie on another kind.
     pub came: Option<Instant>,
@@ -245,7 +256,7 @@ pub struct Stage {
 
 impl Stage {
     pub fn new(what: What) -> Stage {
-        Stage { what, all: vec![], changed: false, done: vec![], unsure: vec![], p: Place { k: 1.0, left: 0.0, top: 0.0 }, first: 0.0, nearest: Way::Left, came: None, widest: 0.0, aside: None }
+        Stage { what, all: vec![], changed: false, done: vec![], unsure: vec![], p: Place { k: 1.0, left: 0.0, top: 0.0 }, first: 0.0, nearest: Way::Left, at: (0.0, 0.0), placed: false, by: 1.0, size: (0, 0), came: None, widest: 0.0, aside: None }
     }
 
     /// How many there may be, and how high all of them together (units).
@@ -277,25 +288,67 @@ impl Stage {
         there.iter().any(|t| t.live && !self.done.contains(&(t.id, t.turn)))
     }
 
-    /// How far from its place one begins, or ends (pixels of the game's picture).
-    fn far(&self, way: Option<Way>, own: (f64, f64), leaves: bool) -> (f64, f64) {
+    /// Where one stands that is so far under the list's top: left, top, right, foot, on the screen's own pixels.
+    fn frame(&self, t: &Told, down: f64) -> Bounds {
+        let (l, top, r, f) = (t.seen.0 * self.by, (down + t.seen.1) * self.by, t.seen.2 * self.by, (down + t.seen.3) * self.by);
+        // (one under the last that there is room for: the others move up for it)
+        let (x, y) = held_on(self.at, (l, top, r, f), self.size);
+        (x + l, y + top, x + r, y + f)
+    }
+
+    /// The side of the game's picture that one is nearest to: as near to the left or the right as to the top or the foot, that
+    /// one.
+    fn near(&self, t: &Told, down: f64) -> Way {
+        let ((l, top, r, f), (cw, ch)) = (self.frame(t, down), self.size);
+        let far = [(l, Way::Left), (f64::from(cw) - r, Way::Right), (top, Way::Top), (f64::from(ch) - f, Way::Bottom)];
+        // (to a hundredth of a pixel: what is right at two edges is at both)
+        far.into_iter().min_by_key(|(d, _)| (d * 100.0).round() as i64).map_or(Way::Left, |f| f.1)
+    }
+
+    /// How far from its place one begins, or ends, that stands so far under the list's top (pixels of the game's picture).
+    fn far(&self, way: Option<Way>, t: &Told, down: f64, leaves: bool) -> (f64, f64) {
+        let ((l, top, r, f), (cw, ch)) = (self.frame(t, down), self.size);
+        let off = |until_outside: f64| (until_outside / self.by).min(t.wide + MARGIN * self.p.k).max(0.0);
         match way.map(|w| if w == Way::Edge { self.nearest } else { w }) {
-            Some(Way::Left) => (-own.0, 0.0),
-            Some(Way::Right) => (own.0, 0.0),
-            Some(Way::Top) => (0.0, -own.1),
-            Some(Way::Bottom) => (0.0, own.1),
+            Some(Way::Left) => (-off(r), 0.0),
+            Some(Way::Right) => (off(f64::from(cw) - l), 0.0),
+            Some(Way::Top) => (0.0, -off(f)),
+            Some(Way::Bottom) => (0.0, off(f64::from(ch) - top)),
             // (the game's rows go to the left as they fade, a little way)
             None if leaves && self.what == What::Rows => (-rows::COMES * self.p.k, 0.0),
             _ => (0.0, 0.0),
         }
     }
 
+    /// Where the corner of all of them stands now (feed.rs: no kind on another, and all of it on the picture). The first time that
+    /// is said, what has only just set out does so from there.
+    pub fn stands_at(&mut self, at: (f64, f64), m: &Motion) {
+        self.at = at;
+        if !std::mem::replace(&mut self.placed, true) && !self.all.is_empty() {
+            self.nearest = self.near(&self.all[0].told, self.first);
+            for i in 0..self.all.len() {
+                if self.all[i].phase == Phase::Comes {
+                    self.all[i].from.0 = self.far(m.comes, &self.all[i].told, self.down(i), false);
+                }
+            }
+        }
+    }
+
+    /// How far under the list's top one of them stands (pixels of the game's picture).
+    fn down(&self, i: usize) -> f64 {
+        self.first + self.all[..i].iter().map(|c| c.told.next * c.room).sum::<f64>()
+    }
+
     /// One of them is to go.
     fn leave(&mut self, i: usize, why: Why, m: &Motion) {
-        let to = self.far(m.goes, self.all[i].told.own, true);
+        let to = self.far(m.goes, &self.all[i].told, self.down(i), true);
         let c = &mut self.all[i];
         let takes = if matches!(why, Why::Room | Why::Bare) { m.takes(m.goes).min(QUICK) } else { m.takes(m.goes) };
-        (c.from, c.to, c.on, c.takes, c.phase) = (c.now(), to, 0.0, takes, Phase::Goes(why));
+        let from = c.now();
+        // (one that has not come all the way yet is on that side already, or on the other)
+        let left = |to: f64, from: f64| if to == 0.0 { 0.0 } else { to - from };
+        let to = (left(to.0, from.0.0), left(to.1, from.0.1));
+        (c.from, c.to, c.on, c.takes, c.phase) = (from, to, 0.0, takes, Phase::Goes(why));
         if c.own && matches!(why, Why::Over | Why::Room) {
             self.done.push((c.told.id, c.told.turn));
         }
@@ -311,8 +364,9 @@ impl Stage {
             self.clear();
         }
         if self.all.is_empty() {
-            (self.p, self.widest, self.came, self.aside) = (*p, 0.0, None, None);
+            (self.p, self.widest, self.came, self.aside, self.at, self.placed) = (*p, 0.0, None, None, at, false);
         }
+        (self.by, self.size) = (by, (cw, ch));
         let by_so_much = ((self.p.left - p.left).round(), (self.p.top - p.top).round());
         let here = |t: &Told| Told { at: (t.at.0 + by_so_much.0 as i32, t.at.1 + by_so_much.1 as i32), from: (t.from.0 + by_so_much.0, t.from.1 + by_so_much.1), ..t.clone() };
         self.done.retain(|(id, _)| there.iter().any(|t| t.id == *id));
@@ -351,7 +405,7 @@ impl Stage {
                 }
             }
             self.done.retain(|(id, _)| *id != t.id);
-            self.adds(t, m, now, (at, by, (cw, ch)));
+            self.adds(t, m, now);
         }
         // (no more than there is room for: the oldest make way for the newest)
         let (most, high) = self.most();
@@ -397,15 +451,13 @@ impl Stage {
     }
 
     /// A new one: under those that are here, or where the game has it among those that it still has.
-    fn adds(&mut self, t: Told, m: &Motion, now: Instant, (at, by, (cw, ch)): ((f64, f64), f64, (i32, i32))) {
+    fn adds(&mut self, t: Told, m: &Motion, now: Instant) {
         let alone = self.all.is_empty();
         if alone {
             // (where the first one stands: the messages have places of their own, the others begin at the list's top)
             self.first = if self.what == What::Others { t.from.1 - self.p.top } else { 0.0 };
             self.came = Some(now);
-            let (x, y) = (at.0 + (t.from.0 - self.p.left) * by, at.1 + self.first * by);
-            let far = [(x + t.seen.0 * by, Way::Left), (f64::from(cw) - x - t.seen.2 * by, Way::Right), (y + t.seen.1 * by, Way::Top), (f64::from(ch) - y - t.seen.3 * by, Way::Bottom)];
-            self.nearest = far.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).map_or(Way::Left, |f| f.1);
+            self.nearest = self.near(&t, self.first);
         }
         let i = self.all.iter().position(|c| c.own && c.told.from.1 > t.from.1 + 0.5).unwrap_or(self.all.len());
         // (one that is older than all of those there is room for: it has had its time)
@@ -413,7 +465,7 @@ impl Stage {
             self.done.push((t.id, t.turn));
             return;
         }
-        let from = self.far(m.comes, t.own, false);
+        let from = self.far(m.comes, &t, self.down(i), false);
         // (with nothing said, a row comes up as it always did: from a third of its strength)
         let strong = if m.comes.is_none() && self.what == What::Rows { 0.35 } else { 0.0 };
         self.all.insert(i, One {
@@ -554,19 +606,20 @@ impl Stage {
     /// How large the part of the picture is that they may be in as they come, stand and go (pixels), and how far right of and
     /// under its corner theirs is.
     pub fn room(&self, m: &Motion, p: &Place, by: f64) -> ((f64, f64), (f64, f64)) {
-        // (from their corner on, with the soft shadows and what sticks out: left, top, right, foot; and how wide and high one is)
-        let ((x0, y0, x1, y1), (wide, high)) = match self.what {
-            What::Rows => ((-24.0, -40.0, 1324.0, 6.0 * 136.0 + 16.0), (1300.0, 116.0)),
-            What::Catch => ((-116.0, -46.0, 1000.0, 1180.0 + 256.0 + 100.0), (1000.0, 640.0)),
-            What::Others => ((-156.0, -240.0, 1216.0, 1500.0), (1240.0, 480.0)),
+        // (from their corner on, with the soft shadows and what sticks out: left, top, right, foot; and how wide one is)
+        let ((x0, y0, x1, y1), wide) = match self.what {
+            What::Rows => ((-24.0, -40.0, 1324.0, 6.0 * 136.0 + 16.0), 1300.0),
+            What::Catch => ((-116.0, -46.0, 1000.0, 1180.0 + 256.0 + 100.0), 1000.0),
+            What::Others => ((-156.0, -240.0, 1216.0, 1500.0), 1240.0),
         };
+        let far = wide + MARGIN;
         let mut more = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
         for way in [m.comes, m.goes] {
             match way.map(|w| if w == Way::Edge { self.nearest } else { w }) {
-                Some(Way::Left) => more.0 = wide,
-                Some(Way::Top) => more.1 = high,
-                Some(Way::Right) => more.2 = wide,
-                Some(Way::Bottom) => more.3 = high,
+                Some(Way::Left) => more.0 = far,
+                Some(Way::Top) => more.1 = far,
+                Some(Way::Right) => more.2 = far,
+                Some(Way::Bottom) => more.3 = far,
                 None if self.what == What::Rows => more.0 = more.0.max(rows::COMES),
                 _ => {}
             }
@@ -591,7 +644,7 @@ mod tests {
     fn told(id: u32, place: usize) -> Told {
         let from = (P.left, P.top + 120.0 * place as f64);
         let rgba = Rc::new([(id * 67) as u8, 80, 90, 255].repeat(300 * 100));
-        Told { id, turn: 0, live: true, fades: false, sure: true, missed: false, face: Face::Flat(rgba), at: (from.0 as i32, from.1 as i32), size: (300, 100), most: 1.0, hints: None, hint: 0.0, ring: 0.0, from, seen: (0.0, 0.0, 300.0, 100.0), own: (300.0, 100.0), next: 120.0 }
+        Told { id, turn: 0, live: true, fades: false, sure: true, missed: false, face: Face::Flat(rgba), at: (from.0 as i32, from.1 as i32), size: (300, 100), most: 1.0, hints: None, hint: 0.0, ring: 0.0, from, seen: (0.0, 0.0, 300.0, 100.0), wide: 300.0, next: 120.0 }
     }
 
     /// A stage in a time of its own: 16 ms a step.
@@ -628,7 +681,7 @@ mod tests {
         Motion { comes: Some(comes), goes: Some(goes), moves: Some(moves), stays }
     }
 
-    /// Every way in with every way out: it sets out as far as it is wide or high and on that side, comes to its place without
+    /// Every way in with every way out: it sets out as far as it is wide and a little more, on that side, comes to its place without
     /// going past it, stands there, and goes as far on the side that was chosen for that, always nearer to its end and always
     /// weaker; and it takes as long as was said.
     #[test]
@@ -641,10 +694,10 @@ mod tests {
                     let one = [told(1, 0)];
                     // (at 500, 400 of 1920 x 1080 the upper edge is nearest)
                     let side = |w: Way| match w {
-                        Way::Edge | Way::Top => (0.0, -100.0),
-                        Way::Left => (-300.0, 0.0),
-                        Way::Right => (300.0, 0.0),
-                        Way::Bottom => (0.0, 100.0),
+                        Way::Edge | Way::Top => (0.0, -345.0),
+                        Way::Left => (-345.0, 0.0),
+                        Way::Right => (345.0, 0.0),
+                        Way::Bottom => (0.0, 345.0),
                         Way::Fade | Way::Pop => (0.0, 0.0),
                     };
                     let steps = |w: Way| if w == Way::Pop { 1 } else { (moves / 0.016).ceil() as usize };
@@ -677,6 +730,72 @@ mod tests {
                     assert!(p.s.is_empty());
                 }
             }
+        }
+    }
+
+    /// Wherever it stands, however large it is shown: a slide begins and ends just outside the game's picture, or nearer where
+    /// that is farther than it is wide, with a little more; as strong at every moment as it has come of its way. And the nearest
+    /// edge is the one that its own frame is nearest to; as near to a side as to the top or the foot: the side.
+    #[test]
+    fn a_slide_ends_just_outside() {
+        let (w, h) = (1920.0, 1080.0);
+        for by in [0.5, 1.0, 2.0] {
+            let (wide, high) = (300.0 * by, 100.0 * by);
+            for (at, near) in [
+                ((0.0, 0.0), Way::Left), ((9e9, 0.0), Way::Right), ((0.0, 9e9), Way::Left), ((9e9, 9e9), Way::Right),
+                ((700.0, 40.0), Way::Top), ((700.0, h - high - 40.0), Way::Bottom), ((40.0, 40.0), Way::Left), ((w - wide - 30.0, h - high - 30.0), Way::Right),
+                ((90.0, 400.0), Way::Left), ((w - wide - 90.0, 300.0), Way::Right), ((41.0, 40.0), Way::Top),
+            ] {
+                for way in Way::ALL {
+                    let mut p = Play::new(What::Catch, motion(way, way, 0.5, None));
+                    p.at = at;
+                    let (mut s, t0) = (Stage::new(What::Catch), Instant::now());
+                    let stands = held_on(at, (0.0, 0.0, wide, high), (1920, 1080));
+                    let one = [told(1, 0)];
+                    s.sees(&one, true, &p.m, t0, &P, (at, by, (1920, 1080)));
+                    s.stands_at(stands, &p.m);
+                    assert_eq!(s.nearest, near, "{at:?}, {by} times as large");
+                    let side = if way == Way::Edge { near } else { way };
+                    let most = (300.0 + MARGIN) * by;
+                    let outside = match side {
+                        Way::Left => (-(stands.0 + wide).min(most), 0.0),
+                        Way::Right => ((w - stands.0).min(most), 0.0),
+                        Way::Top => (0.0, -(stands.1 + high).min(most)),
+                        Way::Bottom => (0.0, (h - stands.1).min(most)),
+                        _ => (0.0, 0.0),
+                    };
+                    let is = |s: &Stage| { let (_, (x, y, ..), strong, _) = s.each()[0]; (x * by, y * by, strong) };
+                    let (x, y, strong) = is(&s);
+                    assert!((x - outside.0).abs() < 0.01 && (y - outside.1).abs() < 0.01 && strong == 0.0, "{at:?}, {way:?}, {by}: {x}, {y}, not {outside:?}");
+                    let mut now = t0;
+                    for there in [&one[..], &[]] {
+                        for _ in 0..40 {
+                            now += Duration::from_millis(16);
+                            s.sees(there, true, &p.m, now, &P, (at, by, (1920, 1080)));
+                            s.step(0.016, now, &p.m);
+                            s.stands_at(stands, &p.m);
+                            if s.is_empty() {
+                                break;
+                            }
+                            let (x, y, strong) = is(&s);
+                            assert!((x - outside.0 * (1.0 - strong)).abs() < 0.01 && (y - outside.1 * (1.0 - strong)).abs() < 0.01, "{at:?}, {way:?}, {by}: {x}, {y} at {strong}");
+                        }
+                    }
+                    assert!(s.is_empty());
+                }
+            }
+        }
+    }
+
+    /// A row under others that has not come all the way yet, and has to go: never farther than just outside.
+    #[test]
+    fn it_never_goes_farther_than_outside() {
+        for (comes, goes) in [(Way::Left, Way::Left), (Way::Right, Way::Right), (Way::Top, Way::Top), (Way::Left, Way::Right), (Way::Bottom, Way::Top)] {
+            let mut p = Play::new(What::Catch, motion(comes, goes, 1.0, None));
+            let mut all = p.on(200, &[told(1, 0)]);
+            p.shown = false;
+            all.extend(p.on(600, &[told(1, 0)]));
+            assert!(p.s.is_empty() && all.iter().flatten().all(|c| c.1.0.abs().max(c.1.1.abs()) <= 345.0 + 1e-6), "{comes:?} {goes:?}");
         }
     }
 
@@ -810,7 +929,7 @@ mod tests {
             }
             for (a, b) in all.iter().zip(&all[1..]).filter(|(a, b)| !a.is_empty() && !b.is_empty()) {
                 let (a, b) = (&a[0], &b[0]);
-                assert!((a.1.0 - b.1.0).abs().max((a.1.1 - b.1.1).abs()) < 20.0 && (a.2 - b.2).abs() < 0.08, "{comes:?} {goes:?}: from {:?} {} to {:?} {}", a.1, a.2, b.1, b.2);
+                assert!((a.1.0 - b.1.0).abs().max((a.1.1 - b.1.1).abs()) < 40.0 && (a.2 - b.2).abs() < 0.08, "{comes:?} {goes:?}: from {:?} {} to {:?} {}", a.1, a.2, b.1, b.2);
             }
             assert_eq!(all.last().unwrap()[0].2, 1.0);
         }

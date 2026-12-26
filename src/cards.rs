@@ -1822,7 +1822,7 @@ impl Shown {
                 ring,
                 from: (c.left, c.top),
                 seen,
-                own: (seen.2 - seen.0, seen.3 - HINTS_FOOT * p.k - seen.1),
+                wide: seen.2 - seen.0,
                 next: if c.kind == Kind::Single { CARD_NEXT * p.k } else { f64::from(c.box_of(p.k).3) + PANEL_NEXT * p.k },
             }
         };

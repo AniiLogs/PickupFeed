@@ -1108,7 +1108,7 @@ fn flat(d: Drawing, top: Option<f64>, p: &Place) -> Told {
     let seen = (d.seen.0 - from.0, d.seen.1 - from.1, d.seen.2 - from.0, d.seen.3 - from.1);
     Told {
         id: crate::canvas::another(), turn: 0, live: true, fades: false, sure: true, missed: false, at: d.at, size: d.size, most: 1.0, hints: None, hint: 0.0, ring: 0.0,
-        from, seen, own: (seen.2 - seen.0, seen.3 - seen.1), next: seen.3 + APART * p.k, face: stage::Face::Flat(Rc::new(d.rgba)),
+        from, seen, wide: seen.2 - seen.0, next: seen.3 + APART * p.k, face: stage::Face::Flat(Rc::new(d.rgba)),
     }
 }
 
@@ -1153,7 +1153,7 @@ fn seen_from(d: &Drawing, p: &Place) -> Bounds {
 /// A corner, anywhere on the picture: moved only as far as what has to be seen of the drawing (`seen`, from the corner:
 /// left, top, right, foot) would be past the picture's edge. (More than there is room for: its left and its top are seen.)
 /// So rows that come under the last one there is room for push those above them up, as the game's own do.
-fn held_on((x, y): (f64, f64), seen: Bounds, (cw, ch): (i32, i32)) -> (f64, f64) {
+pub fn held_on((x, y): (f64, f64), seen: Bounds, (cw, ch): (i32, i32)) -> (f64, f64) {
     (x.min(f64::from(cw) - seen.2).max(-seen.0), y.min(f64::from(ch) - seen.3).max(-seen.1))
 }
 
@@ -1790,7 +1790,9 @@ impl Feed {
             let was = s.aside;
             s.aside = Some(stage::aside(was, to.1 - own.0.1, dt));
             let out = &mut out[*what as usize];
-            (out.0, out.1) = (out.0 || s.aside != was, Some((own.0.0, own.0.1 + s.aside.unwrap_or(0.0))));
+            let at = (own.0.0, own.0.1 + s.aside.unwrap_or(0.0));
+            s.stands_at(at, &wanted.motion);
+            (out.0, out.1) = (out.0 || s.aside != was, Some(at));
         }
         self.stirred = (now, out.iter().any(|o| o.0));
         out

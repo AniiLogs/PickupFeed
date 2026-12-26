@@ -98,10 +98,10 @@ fn shown(film: &Film, what: What, motion: Motion, place: Option<(f64, f64)>, nam
         }
         // (what is there moves on without a leap: no farther in a step than the fastest of its ways allows)
         for (c, was) in on.iter().filter_map(|c| Some((c, last.iter().find(|l| l.0 == c.0)?))) {
-            let (wide, high) = (c.1.2 - c.1.0, c.1.3 - c.1.1);
+            let far = (c.1.2 - c.1.0).max(1300.0 * p.k);
             let most = 3.0 * 0.016 / motion.moves.unwrap_or(0.25).min(0.25) + 0.01;
             let (dx, dy) = ((c.1.0 - was.1.0).abs(), (c.1.1 - was.1.1).abs());
-            assert!(dx <= most * wide.max(1300.0 * p.k) && dy <= most * high.max(300.0 * p.k) + 60.0 * p.k, "{name}: {} leapt {dx:.0}, {dy:.0} at step {n}", c.0);
+            assert!(dx <= most * far && dy <= most * far + 60.0 * p.k, "{name}: {} leapt {dx:.0}, {dy:.0} at step {n}", c.0);
         }
         // (and nothing of it is cut off by its window, but by the picture's own edges)
         if let Some(at) = steps[what as usize].1.filter(|_| n % 5 == 0) {
@@ -192,7 +192,7 @@ fn at_every_edge() {
                 let mut s = Stage::new(What::Rows);
                 let there = film.all.iter().map(|all| &all[0]).find(|t| t.iter().any(|t| t.live && t.sure)).unwrap();
                 let at = corner(What::Rows, Some(place), &film.p, size, &[], 1.0);
-                let wide = there[0].own.0;
+                let wide = there[0].wide;
                 s.sees(there, true, &motion, Instant::now(), &film.p, (held_on(at, there[0].seen, size), 1.0, size));
                 assert!(s.nearest == side || place == (1.0, 1.0) && s.nearest == Way::Bottom, "{name}: {:?} is nearest ({wide} wide)", s.nearest);
             }

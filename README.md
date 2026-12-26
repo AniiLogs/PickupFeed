@@ -25,8 +25,8 @@ stand to the right of the map that covers the game's own, along its top: beside 
 the same place in the game's own measures on every screen.
 
 **How it comes, stays and goes** is one choice for all three. They slide in from the nearest edge, the left, the right, the
-top or the bottom, fade in or pop up at once, and go in any of these ways as well. A slide is as long as the message itself is
-wide or high, and it fades on the way. The animation takes 0.1 to 1.5 seconds. They stay as long as the game shows its own, or
+top or the bottom, fade in or pop up at once, and go in any of these ways as well. A slide begins and ends just outside
+the game's picture, or, where that is farther, about as far away as the message is wide; it fades on the way. The animation takes 0.1 to 1.5 seconds. They stay as long as the game shows its own, or
 1 to 15 seconds, whether the game's is still there or not. **Show me** plays it with samples. Left alone, they come up in
 place and go as the game's own do.
 

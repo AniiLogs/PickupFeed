@@ -1926,7 +1926,7 @@ pub fn told(row: Lifted, n: u32, p: &Place) -> Told {
         ring: 0.0,
         from: (row.left, row.mid - ROW.1 * p.k),
         seen: (0.0, 0.0, wide, high),
-        own: (wide, high),
+        wide,
         next: ROW.2 * p.k,
         face: Face::Row(row, made),
     }
@@ -3270,7 +3270,7 @@ impl Shown {
                 ring: 0.0,
                 from: (r.left, r.mid - ROW.1 * p.k),
                 seen: (0.0, 0.0, wide, high),
-                own: (wide, high),
+                wide,
                 next: ROW.2 * p.k,
             }
         };

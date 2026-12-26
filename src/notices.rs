@@ -1908,7 +1908,7 @@ impl Shown {
                 ring,
                 from: (p.left, top),
                 seen: (left, over, right, foot.max(n.foot - top)),
-                own: (right - left, foot - over),
+                wide: right - left,
                 next: foot.max(n.plate.3 - top) + NEXT * p.k,
             }
         };
