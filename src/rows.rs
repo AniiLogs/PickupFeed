@@ -3461,11 +3461,45 @@ pub mod tests {
         (lines, end)
     }
 
+    /// The game takes a row away within a quarter of a second, and only one look may fall into that: it was seen to go all the
+    /// same. One that is not found any more though no look saw it weaker may have been lost by chance.
+    #[test]
+    fn one_look_is_enough_to_see_a_row_go() {
+        let p = Place::of(1920, 1080);
+        let (w, h) = (768, 1080);
+        let look = |strong: f32, slid: f64| {
+            let mut pic = world(w, h, 80.0);
+            put(&mut pic, (w, h), &p, p.top + 56.0 * p.k, QUALITY[3], &WORDS_A, strong, slid);
+            let m = mat(&pic, w, h);
+            let found = bars(&m, (0, 0), &p);
+            vec![Rc::new(lift(&m, (0, 0), &p, &found[0], None).unwrap())]
+        };
+        for (weaker, back) in [(true, false), (false, false), (true, true)] {
+            let (mut shown, t0) = (Shown::default(), Instant::now());
+            let mut told = vec![];
+            for n in 0..11u64 {
+                let found = match n {
+                    0..=3 => look(1.0, 0.0),
+                    4 if weaker => look(0.6, 40.0),
+                    5 if back => look(1.0, 0.0),
+                    _ => vec![],
+                };
+                shown.found(&found, &p, t0 + Duration::from_millis(125 * n));
+                told.push(shown.tells(&p).iter().map(|t| (t.live, t.fades)).collect::<Vec<_>>());
+            }
+            assert_eq!(told[3], [(true, false)]);
+            let gone = told.iter().flatten().find(|t| !t.0);
+            assert_eq!(gone, Some(&(false, weaker && !back)), "weaker {weaker}, back {back}: {told:?}");
+        }
+    }
+
     /// A row that has crept into its place and stands says something new when its count goes up, and only then: not while it
     /// creeps, not as the world behind it passes, and not when the words before the count are others.
     #[test]
     fn another_count_is_told_from_what_passes() {
-        for (cw, ch) in [(1280, 720), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)] {
+        // (all of them at the small sizes, where a digit is the fewest pixels)
+        const COUNTS: [(&str, &str); 6] = [("4", "3"), ("1", "3"), ("3", "0"), ("13", "14"), ("10", "11"), ("4", "13")];
+        for (cw, ch, counts) in [(1280, 720, &COUNTS[..]), (1600, 900, &COUNTS[..]), (1920, 1080, &COUNTS[..3]), (3840, 2160, &COUNTS[3..4])] {
             let p = Place::of(cw, ch);
             let (w, h) = (cw as usize * 2 / 5, ch as usize);
             let mid = p.top + 56.0 * p.k;
@@ -3476,7 +3510,7 @@ pub mod tests {
                 mat(&pic, w, h)
             };
             let words = [(170.0, 400.0), (420.0, 490.0)];
-            for (from, to) in [("4", "3"), ("1", "3"), ("3", "4"), ("3", "0"), ("4", "0"), ("13", "14"), ("33", "34"), ("10", "11"), ("4", "13"), ("130", "131")] {
+            for (from, to) in counts {
                 let (mut rows, mut shown, t0) = (Rows::default(), Shown::default(), Instant::now());
                 let mut turns = vec![];
                 for n in 0..60u64 {

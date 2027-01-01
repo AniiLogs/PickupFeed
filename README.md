@@ -60,8 +60,9 @@ What it shows is the game's own, lifted out of the picture, not text it reads or
    bar are drawn again from their known shapes; the words and the picture are cut out of the game's picture, each pixel
    with how much it covers, so the world that was behind them stays behind.
 3. **Showing it.** The rows are drawn into a window of their own that clicks go through, and come, move up and go as the
-   game's rows do. That window is there only while something covers the game's own: a map that is taken off for a moment
-   (Idyll Helper's is, while the game plays a catch) takes the copy with it, and brings it back.
+   game's rows do. That window is there only while something covers the game's own, or for as long as you chose: a map
+   that is taken off for a moment (Idyll Helper's is, while the game plays a catch) takes the copy with it, and brings it
+   back.
 
 The notices of a catch and the other messages come up in the same corner, and only the card with the Use button together with
 rows, which then stand under it. They are found in the same narrow strip and shown again in the same way, in places of
@@ -162,8 +163,11 @@ lay over that corner of the screen, other programs' windows too: look at them be
 
 - Up to five rows, three catches and three messages stand at once. When a newer one needs the room, the oldest goes, in
   the way that was chosen but within a quarter of a second, and the others move up evenly.
-- One that went before the game's own does not come back while that still stands. Where the game counts a row up in
-  place ("x4", then "x5"), the copy shows the new count and its time begins again.
+- One that went before the game's own does not come back while that still stands, also when a menu or a bright effect
+  hides that for a moment. Where the game counts a row up in place ("x4", then "x5"), the copy shows the new count and its
+  time begins again.
+- What you have not moved stands beside the map. When the map is somewhere else, or larger, at the next pickup, all that
+  stands there goes over to it.
 - Button hints go as soon as the game no longer takes the button; the rest stays its time.
 - When the map is moved away while the game's own still stands, that one is not repeated any more. What the game no longer
   shows stays to the end of its time.
@@ -180,6 +184,9 @@ It is built to be cheap, because it runs while you play:
   or fading is lifted again; one that stands still is only checked. Twenty times a second it also asks Windows whether a
   window lies over them. Its own window is drawn again only when something on it changes, and not at all while nothing
   covers the game's message.
+- With ways in and out of your own it also draws while something is on its way, and only then: what stands is not drawn
+  again. For a slide its window's picture is large enough for the whole way; once everything stands it is only as large as
+  what is there.
 - It does not look at all while the game is not the window in front, or, where aLogs copies the screen, while it has to
   copy the game's window for a result or menu screen.
 - Its one busy thread always runs at Windows' normal priority, whatever aLogs' setting **Priority when your PC is busy**
@@ -188,8 +195,12 @@ It is built to be cheap, because it runs while you play:
 - Its page says what it used of one processor core in the last minute, and its log keeps a line for every minute.
   Measured with 4K pictures on the PC it was made on: less than half a percent of one core while nothing is there, one
   to two percent while rows or a catch stand there, eight percent at worst, with rows coming one after another without a
-  pause; about 70 MB of memory in play, and hardly anything of the graphics card. What it costs the game in frames has not
-  been measured yet.
+  pause; about 70 MB of memory in play, and hardly anything of the graphics card. That is with the standard setting, in
+  play with 0.1.0. For ways in and out of your own there are numbers from made-up plays at 4K, twelve pickups in nine
+  seconds: each takes 35 to 45 thousandths of a second of one core at the standard, with a fade or with a slide of 0.4
+  seconds, about 70 with a slide of 1.5 seconds, and about 80 when it stays for 15 seconds as well. The graphics card's
+  memory is 9 to 14 MB while something stands there, and up to 72 MB during a slide across all of the picture. What it
+  costs the game in frames has not been measured yet.
 
 ## Building
 
